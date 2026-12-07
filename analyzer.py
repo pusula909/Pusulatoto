@@ -123,7 +123,7 @@ def full_match_analysis(home_name, away_name, db, odds_map):
             "Son 5 Maç Skorları (Dep)": ", ".join(a_deep["recent_scores"]) or "-",
             "Son 5 Maç Gol Yememe / KG": f"Ev CS:{h_deep['clean_sheets']}/5 KG:{h_deep['btts']}/5 | Dep CS:{a_deep['clean_sheets']}/5 KG:{a_deep['btts']}/5",
             "Maç Başı Şut / İsabetli Şut": f"Ev: {h_deep['shots_pg'] or '-'} / {h_deep['sot_pg'] or '-'} | Dep: {a_deep['shots_pg'] or '-'} / {a_deep['sot_pg'] or '-'}",
-            "Dinlenme Süresi & Sakatlık": f"Ev: {h_deep['fatigue_days'] if h_deep['fatigue_days'] is not None else '-'} gün dinlendi ({h_deep['injuries_cnt']} eksik) | Dep: {a_deep['fatigue_days'] if a_deep['fatigue_days'] is not None else '-'} gün dinlendi ({a_deep['injuries_cnt']} eksik)",
+            "Dinlenme Süresi & Sakatlık": f"Ev: {h_deep['fatigue_days'] if h_deep['fatigue_days'] is not None else 'Normal'} gün dinlendi ({h_deep['injuries_cnt']} eksik{': ' + ', '.join(h_deep['injury_names']) if h_deep.get('injury_names') else ''}) | Dep: {a_deep['fatigue_days'] if a_deep['fatigue_days'] is not None else 'Normal'} gün dinlendi ({a_deep['injuries_cnt']} eksik{': ' + ', '.join(a_deep['injury_names']) if a_deep.get('injury_names') else ''})",
             "Piyasa Karşılaştırması": mkt_note,
         }
         scores = {"h_att": h_att, "a_att": a_att, "h_def": h_def, "a_def": a_def, "h_form": round(hf * 100), "a_form": round(af * 100), "h_venue": h_venue, "a_venue": a_venue}
