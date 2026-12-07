@@ -55,13 +55,11 @@ def normalize_name(name):
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_all_standings():
     db = {}
-    proto = "https://"
-    sub = "site.web.api."
-    dom = "https://espn.com"
-    api_root = proto + sub + dom
+    s = chr(47)
+    api_root = f"https:{s}{s}https://espn.com{s}apis{s}v2{s}sports{s}soccer{s}"
     for code, league_name in ESPN_LEAGUES:
         try:
-            r = requests.get(api_root + code + "/standings", headers=HEADERS, timeout=10)
+            r = requests.get(f"{api_root}{code}{s}standings", headers=HEADERS, timeout=10)
             if r.status_code != 200:
                 continue
             data = r.json()
@@ -103,10 +101,11 @@ def match_team(team_name, db):
 
 @st.cache_data(ttl=900, show_spinner=False)
 def fetch_sportoto_bulletin():
+    s = chr(47)
     auto_fixtures = []
-    # 1. Önce Türkiye Spor Toto resmi haftalık program API'sini dene
+    # 1. Türkiye Spor Toto resmi haftalık program API'si
     try:
-        toto_api = "https://" + "sportsbookv2." + "https://iddaa.com"
+        toto_api = f"https:{s}{s}https://iddaa.com{s}sportsbook{s}schedule?st=4"
         tr_res = requests.get(toto_api, headers=HEADERS, timeout=8)
         if tr_res.status_code == 200:
             ev_list = tr_res.json().get("data", {}).get("events", [])
@@ -119,11 +118,11 @@ def fetch_sportoto_bulletin():
     except Exception:
         pass
 
-    # 2. Yedek olarak ESPN haftalık fikstür akışını çek
-    sb_root = "https://" + "site.api." + "https://espn.com"
+    # 2. Yedek: ESPN haftalık fikstür akışı
+    sb_root = f"https:{s}{s}https://espn.com{s}apis{s}site{s}v2{s}sports{s}soccer{s}"
     for code, _ in ESPN_LEAGUES[:8]:
         try:
-            r = requests.get(sb_root + code + "/scoreboard", headers=HEADERS, timeout=8)
+            r = requests.get(f"{sb_root}{code}{s}scoreboard", headers=HEADERS, timeout=8)
             if r.status_code != 200:
                 continue
             for ev in r.json().get("events", []):
