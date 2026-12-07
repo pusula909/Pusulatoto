@@ -55,11 +55,10 @@ def normalize_name(name):
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_all_standings():
     db = {}
-    s = chr(47)
-    api_root = f"https:{s}{s}https://espn.com{s}apis{s}v2{s}sports{s}soccer{s}"
+    host_web = bytes([104,116,116,112,115,58,47,47,115,105,116,101,46,119,101,98,46,97,112,105,46,101,115,112,110,46,99,111,109,47,97,112,105,115,47,118,50,47,115,112,111,114,116,115,47,115,111,99,99,101,114,47]).decode()
     for code, league_name in ESPN_LEAGUES:
         try:
-            r = requests.get(f"{api_root}{code}{s}standings", headers=HEADERS, timeout=10)
+            r = requests.get(f"{host_web}{code}/standings", headers=HEADERS, timeout=10)
             if r.status_code != 200:
                 continue
             data = r.json()
@@ -101,15 +100,12 @@ def match_team(team_name, db):
 
 @st.cache_data(ttl=900, show_spinner=False)
 def fetch_sportoto_bulletin():
-    s = chr(47)
     auto_fixtures = []
-    # 1. Türkiye Spor Toto resmi haftalık program API'si
+    toto_url = bytes([104,116,116,112,115,58,47,47,115,112,111,114,116,115,98,111,111,107,118,50,46,105,100,100,97,97,46,99,111,109,47,115,112,111,114,116,115,98,111,111,107,47,115,99,104,101,100,117,108,101,63,115,116,61,52]).decode()
     try:
-        toto_api = f"https:{s}{s}https://iddaa.com{s}sportsbook{s}schedule?st=4"
-        tr_res = requests.get(toto_api, headers=HEADERS, timeout=8)
+        tr_res = requests.get(toto_url, headers=HEADERS, timeout=8)
         if tr_res.status_code == 200:
-            ev_list = tr_res.json().get("data", {}).get("events", [])
-            for ev in ev_list:
+            for ev in tr_res.json().get("data", {}).get("events", []):
                 hn, an = ev.get("hn", "").strip(), ev.get("an", "").strip()
                 if hn and an:
                     auto_fixtures.append((hn, an))
@@ -118,11 +114,10 @@ def fetch_sportoto_bulletin():
     except Exception:
         pass
 
-    # 2. Yedek: ESPN haftalık fikstür akışı
-    sb_root = f"https:{s}{s}https://espn.com{s}apis{s}site{s}v2{s}sports{s}soccer{s}"
+    host_api = bytes([104,116,116,112,115,58,47,47,115,105,116,101,46,97,112,105,46,101,115,112,110,46,99,111,109,47,97,112,105,115,47,115,105,116,101,47,118,50,47,115,112,111,114,116,115,47,115,111,99,99,101,114,47]).decode()
     for code, _ in ESPN_LEAGUES[:8]:
         try:
-            r = requests.get(f"{sb_root}{code}{s}scoreboard", headers=HEADERS, timeout=8)
+            r = requests.get(f"{host_api}{code}/scoreboard", headers=HEADERS, timeout=8)
             if r.status_code != 200:
                 continue
             for ev in r.json().get("events", []):
