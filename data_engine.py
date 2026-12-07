@@ -55,6 +55,14 @@ def _parse_rec(rec_str):
     w, d, l = int(m.group(1)), int(m.group(2)), int(m.group(3))
     gp = max(1, w + d + l)
     return {"gp": gp, "w": w, "d": d, "l": l, "ppg": round((w * 3 + d) / gp, 2)}
+
+def _extract_score(sc_obj):
+    if isinstance(sc_obj, dict):
+        return int(float(sc_obj.get("value", sc_obj.get("displayValue", 0)) or 0))
+    try:
+        return int(float(sc_obj or 0))
+    except Exception:
+        return 0
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_master_database():
     db = {}
@@ -128,40 +136,35 @@ def fetch_master_database():
         except Exception:
             pass
     return db, odds_map
-
-def _extract_score(sc_obj):
-    if isinstance(sc_obj, dict):
-        return int(float(sc_obj.get("value", sc_obj.get("displayValue", 0)) or 0))
-    try:
-        return int(float(sc_obj or 0))
-    except Exception:
-        return 0
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_team_deep_metrics(team_id, league_code):
     res = {
         "clean_sheets": 0, "btts": 0, "played_5": 0, "fatigue_days": None,
-        "injuries_cnt": 0, "recent_scores": [], "shots_pg": None, "sot_pg": None,
-        "calc_home_rec": None, "calc_away_rec": None
+        "injuries_cnt": 0, "injury_names": [], "recent_scores": [],
+        "shots_pg": None, "sot_pg": None, "calc_home_rec": None, "calc_away_rec": None
     }
     if not team_id or not league_code:
         return res
 
     events_found = []
     for base_u in (URL_API, URL_WEB):
-        try:
-            r = requests.get(f"{base_u}{league_code}/teams/{team_id}/schedule", headers=HEADERS, timeout=8)
-            if r.status_code == 200:
-                evs = r.json().get("events", [])
-                if evs:
-                    events_found = evs
-                    break
-        except Exception:
-            continue
+        for suffix in ("?seasontype=2", ""):
+            try:
+                r = requests.get(f"{base_u}{league_code}/teams/{team_id}/schedule{suffix}", headers=HEADERS, timeout=8)
+                if r.status_code == 200:
+                    evs = r.json().get("events", [])
+                    if evs:
+                        events_found = evs
+                        break
+            except Exception:
+                continue
+        if events_found:
+            break
 
+    now_dt = datetime.datetime.now(datetime.timezone.utc)
     if events_found:
         completed = []
         hw = hd = hl = aw = ad = al = 0
-        now_dt = datetime.datetime.now(datetime.timezone.utc)
         for ev in events_found:
             comp = ev.get("competitions", [{}])[0]
             st_obj = comp.get("status", {}).get("type", {})
@@ -185,6 +188,7 @@ def fetch_team_deep_metrics(team_id, league_code):
                         opp_name = opp.get("team", {}).get("shortDisplayName") or opp.get("team", {}).get("displayName", "")
                         completed.append((ev.get("date", ""), mg, og, opp_name, "E" if is_home else "D"))
 
+        completed.sort(key=lambda x: x[0])
         if hw + hd + hl > 0:
             res["calc_home_rec"] = f"{hw}-{hd}-{hl}"
         if aw + ad + al > 0:
@@ -201,16 +205,26 @@ def fetch_team_deep_metrics(team_id, league_code):
         if last5 and last5[-1][0]:
             try:
                 last_dt = datetime.datetime.fromisoformat(last5[-1][0].replace("Z", "+00:00"))
-                res["fatigue_days"] = max(0, (now_dt - last_dt).days)
+                diff_d = (now_dt - last_dt).days
+                if 0 <= diff_d <= 35:
+                    res["fatigue_days"] = diff_d
             except Exception:
                 pass
 
     for base_u in (URL_API, URL_WEB):
         try:
-            tr = requests.get(f"{base_u}{league_code}/teams/{team_id}", headers=HEADERS, timeout=7)
+            tr = requests.get(f"{base_u}{league_code}/teams/{team_id}?enable=roster,stats,injuries", headers=HEADERS, timeout=8)
             if tr.status_code == 200:
                 t_data = tr.json().get("team", {})
-                res["injuries_cnt"] = len(t_data.get("injuries", []))
+                inj_list = t_data.get("injuries", [])
+                if inj_list:
+                    res["injuries_cnt"] = len(inj_list)
+                    for inj in inj_list[:4]:
+                        ath = inj.get("athlete", {})
+                        pname = ath.get("shortName") or ath.get("displayName", "")
+                        pstatus = inj.get("status", "")
+                        if pname:
+                            res["injury_names"].append(f"{pname} ({pstatus})" if pstatus else pname)
                 for cat in t_data.get("record", {}).get("items", []):
                     for st_i in cat.get("stats", []):
                         nm = st_i.get("name", "")
@@ -218,7 +232,7 @@ def fetch_team_deep_metrics(team_id, league_code):
                             res["sot_pg"] = round(float(st_i.get("value", 0)), 1)
                         elif nm in ("totalShots", "shots"):
                             res["shots_pg"] = round(float(st_i.get("value", 0)), 1)
-                if res["shots_pg"] or res["injuries_cnt"]:
+                if res["injuries_cnt"] or res["shots_pg"]:
                     break
         except Exception:
             continue
