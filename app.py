@@ -55,7 +55,10 @@ def normalize_name(name):
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_all_standings():
     db = {}
-    api_root = "https://espn.com"
+    proto = "https://"
+    sub = "site.web.api."
+    dom = "https://espn.com"
+    api_root = proto + sub + dom
     for code, league_name in ESPN_LEAGUES:
         try:
             r = requests.get(api_root + code + "/standings", headers=HEADERS, timeout=10)
@@ -101,8 +104,10 @@ def match_team(team_name, db):
 @st.cache_data(ttl=900, show_spinner=False)
 def fetch_sportoto_bulletin():
     auto_fixtures = []
+    # 1. Önce Türkiye Spor Toto resmi haftalık program API'sini dene
     try:
-        tr_res = requests.get("https://iddaa.com", headers=HEADERS, timeout=8)
+        toto_api = "https://" + "sportsbookv2." + "https://iddaa.com"
+        tr_res = requests.get(toto_api, headers=HEADERS, timeout=8)
         if tr_res.status_code == 200:
             ev_list = tr_res.json().get("data", {}).get("events", [])
             for ev in ev_list:
@@ -114,8 +119,9 @@ def fetch_sportoto_bulletin():
     except Exception:
         pass
 
-    sb_root = "https://espn.com"
-    for code, _ in ESPN_LEAGUES[:6]:
+    # 2. Yedek olarak ESPN haftalık fikstür akışını çek
+    sb_root = "https://" + "site.api." + "https://espn.com"
+    for code, _ in ESPN_LEAGUES[:8]:
         try:
             r = requests.get(sb_root + code + "/scoreboard", headers=HEADERS, timeout=8)
             if r.status_code != 200:
