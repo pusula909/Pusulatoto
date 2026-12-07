@@ -1,0 +1,183 @@
+import math
+from data_engine import normalize_name, fetch_team_deep_metrics
+
+def match_team(team_name, db):
+    norm = normalize_name(team_name)
+    if norm in db:
+        return db[norm]
+    for k, v in db.items():
+        if norm and len(norm) >= 4 and (norm in k or k in norm):
+            return v
+    return None
+
+def _form_score(form_str):
+    if not form_str:
+        return 0.5
+    pts, cnt = 0, 0
+    for ch in form_str[-5:].upper():
+        if ch == "W":
+            pts += 3; cnt += 1
+        elif ch in ("D", "T"):
+            pts += 1; cnt += 1
+        elif ch == "L":
+            cnt += 1
+    return (pts / (cnt * 3)) if cnt > 0 else 0.5
+
+def _ml_to_prob(ml):
+    if ml is None:
+        return None
+    try:
+        v = float(ml)
+        if v == 0:
+            return None
+        return (100.0 / (v + 100.0)) if v > 0 else (abs(v) / (abs(v) + 100.0))
+    except Exception:
+        return None
+
+def _poisson_probs(lam_h, lam_a):
+    p1 = p0 = p2 = 0.0
+    best_score, best_p = "1-1", 0.0
+    for hg in range(7):
+        ph = (math.exp(-lam_h) * (lam_h ** hg)) / math.factorial(hg)
+        for ag in range(7):
+            pa = (math.exp(-lam_a) * (lam_a ** ag)) / math.factorial(ag)
+            p = ph * pa
+            if p > best_p:
+                best_p, best_score = p, f"{hg}-{ag}"
+            if hg > ag:
+                p1 += p
+            elif hg == ag:
+                p0 += p
+            else:
+                p2 += p
+    tot = max(0.001, p1 + p0 + p2)
+    r1, r0 = round((p1 / tot) * 100), round((p0 / tot) * 100)
+    return r1, r0, max(1, 100 - r1 - r0), best_score
+def full_match_analysis(home_name, away_name, db, odds_map):
+    h_st, a_st = match_team(home_name, db), match_team(away_name, db)
+    if h_st and a_st:
+        h_deep = fetch_team_deep_metrics(h_st["id"], h_st["code"])
+        a_deep = fetch_team_deep_metrics(a_st["id"], a_st["code"])
+        hf, af = _form_score(h_st["form"]), _form_score(a_st["form"])
+
+        # Fikstür yorgunluğu & sakatlık cezaları
+        h_pen = 0.0
+        a_pen = 0.0
+        alerts = []
+        if h_deep["fatigue_days"] is not None and h_deep["fatigue_days"] <= 3:
+            h_pen += 0.08
+            alerts.append(f"⚠️ {home_name} son {h_deep['fatigue_days']} gün içinde maç oynadı (Yorgunluk)")
+        if a_deep["fatigue_days"] is not None and a_deep["fatigue_days"] <= 3:
+            a_pen += 0.08
+            alerts.append(f"⚠️ {away_name} son {a_deep['fatigue_days']} gün içinde maç oynadı (Yorgunluk)")
+        if h_deep["injuries_cnt"] >= 3:
+            h_pen += min(0.10, h_deep["injuries_cnt"] * 0.02)
+            alerts.append(f"🏥 {home_name} kadrosunda {h_deep['injuries_cnt']} eksik/sakat")
+        if a_deep["injuries_cnt"] >= 3:
+            a_pen += min(0.10, a_deep["injuries_cnt"] * 0.02)
+            alerts.append(f"🏥 {away_name} kadrosunda {a_deep['injuries_cnt']} eksik/sakat")
+
+        # 5 Katmanlı 0-100 Güç Skorları
+        h_att = min(100, max(20, round((h_st["gf_pg"] / 2.6) * 80 + hf * 20)))
+        a_att = min(100, max(20, round((a_st["gf_pg"] / 2.6) * 80 + af * 20)))
+        h_def = min(100, max(20, round(max(0, (2.2 - h_st["ga_pg"]) / 2.2) * 75 + (h_deep["clean_sheets"] / 5.0) * 25)))
+        a_def = min(100, max(20, round(max(0, (2.2 - a_st["ga_pg"]) / 2.2) * 75 + (a_deep["clean_sheets"] / 5.0) * 25)))
+        h_venue = min(100, max(20, round((h_st["home_ppg"] / 3.0) * 100)))
+        a_venue = min(100, max(20, round((a_st["away_ppg"] / 3.0) * 100)))
+
+        # Poisson Beklenen Gol (xG) + Yorgunluk & İç/Dış Saha Düzeltmesi
+        lam_h = max(0.35, min(3.4, ((h_st["gf_pg"] + a_st["ga_pg"]) / 2.0) * (0.86 + 0.28 * hf) * (0.94 + 0.12 * (h_st["home_ppg"] / 3.0)) * (1.0 - h_pen)))
+        lam_a = max(0.25, min(3.0, ((a_st["gf_pg"] + h_st["ga_pg"]) / 2.0) * (0.86 + 0.28 * af) * (0.88 + 0.14 * (a_st["away_ppg"] / 3.0)) * (1.0 - a_pen)))
+        p1, p0, p2, top_score = _poisson_probs(lam_h, lam_a)
+
+        # Piyasa Oran & Value Sapma Kontrolü
+        mkt = odds_map.get((normalize_name(h_st["name"]), normalize_name(a_st["name"]))) or odds_map.get((normalize_name(home_name), normalize_name(away_name)))
+        mkt_note = "Piyasa oranı bu lig için henüz açılmamış"
+        value_flag = None
+        if mkt:
+            mh, md, ma = _ml_to_prob(mkt.get("h_ml")), _ml_to_prob(mkt.get("d_ml")), _ml_to_prob(mkt.get("a_ml"))
+            if mh and md and ma:
+                s_m = mh + md + ma
+                mp1, mp0, mp2 = round((mh / s_m) * 100), round((md / s_m) * 100), round((ma / s_m) * 100)
+                mkt_note = f"Piyasa Örtük Olasılık ({mkt.get('provider')}): 1:%{mp1} | 0:%{mp0} | 2:%{mp2}"
+                if p1 - mp1 >= 11:
+                    value_flag = f"💎 VALUE (1): Modelimiz ev sahibini piyasadan +%{p1 - mp1} daha güçlü görüyor"
+                elif p2 - mp2 >= 11:
+                    value_flag = f"💎 VALUE (2): Modelimiz deplasmanı piyasadan +%{p2 - mp2} daha güçlü görüyor"
+                elif mp1 - p1 >= 13:
+                    value_flag = f"🪤 TUZAK FAVORİ (1): Piyasa ev sahibini +%{mp1 - p1} aşırı şişirmiş"
+
+        reasons = [
+            f"{h_st['league']} (#{h_st['rank']} vs #{a_st['rank']})",
+            f"İç/Dış Puan: {h_st['home_ppg']} ({h_st['home_rec']}) vs {a_st['away_ppg']} ({a_st['away_rec']})",
+            f"xG Beklentisi: {lam_h:.2f} - {lam_a:.2f} (Olası Skor: {top_score})",
+            f"Son 5 Clean Sheet: {h_deep['clean_sheets']}/5 vs {a_deep['clean_sheets']}/5"
+        ]
+        if value_flag:
+            alerts.insert(0, value_flag)
+
+        evidence = {
+            "Lig & Sıralama": f"{h_st['league']} ({h_st['rank']}. sıra vs {a_st['rank']}. sıra)",
+            "İç Saha vs Dış Saha Serisi": f"Ev: {h_st['home_rec']} ({h_st['home_ppg']} puan/maç) | Dep: {a_st['away_rec']} ({a_st['away_ppg']} puan/maç)",
+            "Son 5 Maç Skorları (Ev)": ", ".join(h_deep["recent_scores"]) or "-",
+            "Son 5 Maç Skorları (Dep)": ", ".join(a_deep["recent_scores"]) or "-",
+            "Son 5 Maç Gol Yememe / KG": f"Ev CS:{h_deep['clean_sheets']}/5 KG:{h_deep['btts']}/5 | Dep CS:{a_deep['clean_sheets']}/5 KG:{a_deep['btts']}/5",
+            "Maç Başı Şut / İsabetli Şut": f"Ev: {h_deep['shots_pg'] or '-'} / {h_deep['sot_pg'] or '-'} | Dep: {a_deep['shots_pg'] or '-'} / {a_deep['sot_pg'] or '-'}",
+            "Dinlenme Süresi & Sakatlık": f"Ev: {h_deep['fatigue_days'] if h_deep['fatigue_days'] is not None else '-'} gün dinlendi ({h_deep['injuries_cnt']} eksik) | Dep: {a_deep['fatigue_days'] if a_deep['fatigue_days'] is not None else '-'} gün dinlendi ({a_deep['injuries_cnt']} eksik)",
+            "Piyasa Karşılaştırması": mkt_note,
+        }
+        scores = {"h_att": h_att, "a_att": a_att, "h_def": h_def, "a_def": a_def, "h_form": round(hf * 100), "a_form": round(af * 100), "h_venue": h_venue, "a_venue": a_venue}
+    else:
+        p1, p0, p2, top_score = 42, 28, 30, "1-1"
+        reasons = ["Takım canlı veri havuzunda bulunamadı — dengeli iç saha dağılımı uygulandı."]
+        alerts = []
+        evidence = {"Durum": "Canlı lig eşleşmesi bulunamadı"}
+        scores = {"h_att": 50, "a_att": 50, "h_def": 50, "a_def": 50, "h_form": 50, "a_form": 50, "h_venue": 55, "a_venue": 45}
+
+    probs = sorted([("1", p1), ("0", p0), ("2", p2)], key=lambda x: x[1], reverse=True)
+    t1_k, t1_v = probs[0]
+    t2_k, t2_v = probs[1]
+    if t1_v >= 55:
+        pick, tag, badge = t1_k, "BANKO", "badge-banko"
+    elif t1_v + t2_v >= 76:
+        pick = "-".join(sorted([t1_k, t2_k], key=lambda x: ["1", "0", "2"].index(x)))
+        tag, badge = "ÇİFTE ŞANS", "badge-cifte"
+    else:
+        pick, tag, badge = "1-0-2", "RİSKLİ / KAPALI", "badge-risk"
+
+    return {
+        "home": home_name, "away": away_name, "p1": p1, "p0": p0, "p2": p2,
+        "pick": pick, "tag": tag, "badge": badge, "reasons": reasons,
+        "alerts": alerts, "evidence": evidence, "scores": scores, "conf": t1_v - t2_v
+    }
+
+def build_strategy_coupon(results, max_columns, strategy="Dengeli Analiz"):
+    choices = [[r["pick"].split("-")[0]] for r in results]
+    if strategy == "Sürpriz Avcısı (Yüksek İkramiye)":
+        ranked = sorted(range(len(results)), key=lambda i: (0 if results[i]["alerts"] else 1, results[i]["conf"]))
+    elif strategy == "Banko Ağırlıklı (Düşük Risk)":
+        ranked = sorted(range(len(results)), key=lambda i: results[i]["conf"])
+    else:
+        ranked = sorted(range(len(results)), key=lambda i: results[i]["conf"] - (6 if results[i]["alerts"] else 0))
+
+    def calc(ch):
+        t = 1
+        for c in ch:
+            t *= len(c)
+        return t
+
+    for idx in ranked:
+        r = results[idx]
+        ord_k = [x[0] for x in sorted([("1", r["p1"]), ("0", r["p0"]), ("2", r["p2"])], key=lambda x: x[1], reverse=True)]
+        if len(choices[idx]) == 1:
+            test = [list(c) for c in choices]
+            test[idx] = sorted([ord_k[0], ord_k[1]], key=lambda x: ["1", "0", "2"].index(x))
+            if calc(test) <= max_columns:
+                choices = test
+    for idx in ranked:
+        if len(choices[idx]) == 2:
+            test = [list(c) for c in choices]
+            test[idx] = ["1", "0", "2"]
+            if calc(test) <= max_columns:
+                choices = test
+    return ["-".join(c) for c in choices]
