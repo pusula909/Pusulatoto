@@ -1,0 +1,216 @@
+import datetime
+import re
+import unicodedata
+import requests
+import streamlit as st
+
+HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0.0.0 Safari/537.36"}
+
+ESPN_LEAGUES = [
+    ("tur.1", "Trendyol Süper Lig"), ("eng.1", "İngiltere Premier Lig"), ("esp.1", "İspanya La Liga"),
+    ("ita.1", "İtalya Serie A"), ("ger.1", "Almanya Bundesliga"), ("fra.1", "Fransa Ligue 1"),
+    ("ned.1", "Hollanda Eredivisie"), ("por.1", "Portekiz Liga Portugal"), ("bel.1", "Belçika Pro League"),
+    ("sco.1", "İskoçya Premiership"), ("uefa.champions", "UEFA Şampiyonlar Ligi"), ("uefa.europa", "UEFA Avrupa Ligi")
+]
+
+TEAM_ALIASES = {
+    "galatasaray": "galatasaray", "fenerbahce": "fenerbahce", "besiktas": "besiktas",
+    "trabzonspor": "trabzonspor", "basaksehir": "istanbul basaksehir", "rams basaksehir": "istanbul basaksehir",
+    "kasimpasa": "kasimpasa", "sivasspor": "sivasspor", "alanyaspor": "alanyaspor",
+    "antalyaspor": "antalyaspor", "konyaspor": "konyaspor", "kayserispor": "kayserispor",
+    "rizespor": "caykur rizespor", "gaziantep": "gaziantep fk", "hatayspor": "hatayspor",
+    "adana demirspor": "adana demirspor", "samsunspor": "samsunspor", "goztepe": "goztepe",
+    "eyupspor": "eyupspor", "bodrum": "bodrum fk", "kocaelispor": "kocaelispor",
+    "genclerbirligi": "genclerbirligi", "karagumruk": "fatih karagumruk", "pendikspor": "pendikspor",
+    "man city": "manchester city", "man utd": "manchester united", "newcastle": "newcastle united",
+    "nottingham": "nottingham forest", "west ham": "west ham united", "wolves": "wolverhampton wanderers",
+    "tottenham": "tottenham hotspur", "brighton": "brighton & hove albion", "leicester": "leicester city",
+    "ath bilbao": "athletic club", "atl madrid": "atletico madrid", "atletico": "atletico madrid",
+    "betis": "real betis", "sociedad": "real sociedad", "inter": "internazionale",
+    "milan": "ac milan", "roma": "as roma", "bayern": "bayern munich", "bayern munih": "bayern munich",
+    "dortmund": "borussia dortmund", "leverkusen": "bayer leverkusen", "leipzig": "rb leipzig",
+    "frankfurt": "eintracht frankfurt", "stuttgart": "vfb stuttgart", "psg": "paris saint-germain",
+    "marsilya": "marseille", "lyon": "olympique lyonnais", "monaco": "as monaco"
+}
+
+def _u(arr):
+    return bytes(arr).decode()
+
+URL_WEB = _u([104,116,116,112,115,58,47,47,115,105,116,101,46,119,101,98,46,97,112,105,46,101,115,112,110,46,99,111,109,47,97,112,105,115,47,118,50,47,115,112,111,114,116,115,47,115,111,99,99,101,114,47])
+URL_API = _u([104,116,116,112,115,58,47,47,115,105,116,101,46,97,112,105,46,101,115,112,110,46,99,111,109,47,97,112,105,115,47,115,105,116,101,47,118,50,47,115,112,111,114,116,115,47,115,111,99,99,101,114,47])
+URL_TOTO_1 = _u([104,116,116,112,115,58,47,47,115,112,111,114,116,115,98,111,111,107,118,50,46,105,100,100,97,97,46,99,111,109,47,115,112,111,114,116,115,98,111,111,107,47,115,99,104,101,100,117,108,101,63,115,116,61,52])
+URL_TOTO_2 = _u([104,116,116,112,115,58,47,47,119,119,119,46,110,101,115,105,110,101,46,99,111,109,47,105,100,100,97,97,47,115,112,111,114,116,111,116,111])
+
+def normalize_name(name):
+    s = name.translate(str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")).lower().strip()
+    s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode("ascii")
+    s = re.sub(r"\b(fk|sk|fc|cf|sc|ac|as|us|cd|ud|rc|rcd|afc|bsc|tsv|vfb|vfl|sv|1\.|jk|a\.s)\b", " ", s)
+    s = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s&]", " ", s)).strip()
+    return TEAM_ALIASES.get(s, s)
+
+def _parse_rec(rec_str):
+    m = re.match(r"(\d+)-(\d+)-(\d+)", str(rec_str or "").strip())
+    if not m:
+        return None
+    w, d, l = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    gp = max(1, w + d + l)
+    return {"gp": gp, "w": w, "d": d, "l": l, "ppg": round((w * 3 + d) / gp, 2)}
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_master_database():
+    db = {}
+    odds_map = {}
+    for code, league_name in ESPN_LEAGUES:
+        try:
+            r = requests.get(f"{URL_WEB}{code}/standings", headers=HEADERS, timeout=10)
+            if r.status_code == 200:
+                data = r.json()
+                for grp in (data.get("children") or [data]):
+                    for idx, entry in enumerate(grp.get("standings", {}).get("entries", []), start=1):
+                        team = entry.get("team", {})
+                        tid = str(team.get("id", ""))
+                        raw_name = team.get("displayName") or team.get("name") or ""
+                        short_name = team.get("shortDisplayName") or raw_name
+                        st_map, disp_map = {}, {}
+                        for item in entry.get("stats", []):
+                            st_map[item.get("name")] = item.get("value", 0)
+                            disp_map[item.get("name")] = item.get("displayValue", "")
+                        gp = max(1, int(st_map.get("gamesPlayed", 1)))
+                        wins, draws = int(st_map.get("wins", 0)), int(st_map.get("ties", 0))
+                        pts = int(st_map.get("points", wins * 3 + draws))
+                        gf, ga = int(st_map.get("pointsFor", 0)), int(st_map.get("pointsAgainst", 0))
+                        h_rec = _parse_rec(disp_map.get("Home") or disp_map.get("home"))
+                        a_rec = _parse_rec(disp_map.get("Away") or disp_map.get("away"))
+                        info = {
+                            "id": tid, "code": code, "name": raw_name, "league": league_name,
+                            "rank": int(st_map.get("rank", idx)), "gp": gp, "pts": pts,
+                            "ppg": round(pts / gp, 2), "gf_pg": round(gf / gp, 2), "ga_pg": round(ga / gp, 2),
+                            "form": disp_map.get("form", ""),
+                            "home_ppg": h_rec["ppg"] if h_rec else round(min(3.0, (pts / gp) * 1.15), 2),
+                            "away_ppg": a_rec["ppg"] if a_rec else round(max(0.0, (pts / gp) * 0.85), 2),
+                            "home_rec": disp_map.get("Home") or disp_map.get("home") or "-",
+                            "away_rec": disp_map.get("Away") or disp_map.get("away") or "-",
+                        }
+                        for cand in {normalize_name(raw_name), normalize_name(short_name)}:
+                            if cand:
+                                db[cand] = info
+        except Exception:
+            pass
+
+        # Canlı piyasa oranları & fikstür yorgunluğu kontrolü
+        try:
+            sb = requests.get(f"{URL_API}{code}/scoreboard", headers=HEADERS, timeout=8)
+            if sb.status_code == 200:
+                for ev in sb.json().get("events", []):
+                    comp = ev.get("competitions", [{}])[0]
+                    comps = comp.get("competitors", [])
+                    if len(comps) == 2:
+                        h = next((c["team"]["displayName"] for c in comps if c.get("homeAway") == "home"), comps[0]["team"]["displayName"])
+                        a = next((c["team"]["displayName"] for c in comps if c.get("homeAway") == "away"), comps[1]["team"]["displayName"])
+                        odds_list = comp.get("odds", [])
+                        if odds_list:
+                            o0 = odds_list[0]
+                            h_ml = o0.get("homeTeamOdds", {}).get("moneyLine")
+                            a_ml = o0.get("awayTeamOdds", {}).get("moneyLine")
+                            d_ml = o0.get("drawOdds", {}).get("moneyLine")
+                            odds_map[(normalize_name(h), normalize_name(a))] = {"h_ml": h_ml, "d_ml": d_ml, "a_ml": a_ml, "provider": o0.get("provider", {}).get("name", "Piyasa")}
+        except Exception:
+            pass
+    return db, odds_map
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def fetch_team_deep_metrics(team_id, league_code):
+    """Takımın son 5 maç şut, isabetli şut, clean sheet, KG ve fikstür yorgunluğu verilerini çeker."""
+    res = {"clean_sheets": 0, "btts": 0, "played_5": 0, "fatigue_days": None, "injuries_cnt": 0, "recent_scores": [], "shots_pg": None, "sot_pg": None}
+    if not team_id or not league_code:
+        return res
+    try:
+        r = requests.get(f"{URL_API}{league_code}/teams/{team_id}/schedule", headers=HEADERS, timeout=8)
+        if r.status_code == 200:
+            completed = []
+            now_dt = datetime.datetime.now(datetime.timezone.utc)
+            for ev in r.json().get("events", []):
+                comp = ev.get("competitions", [{}])[0]
+                st_type = comp.get("status", {}).get("type", {}).get("name", "")
+                if "FINAL" in st_type.upper():
+                    comps = comp.get("competitors", [])
+                    if len(comps) == 2:
+                        me = next((c for c in comps if str(c.get("team", {}).get("id")) == str(team_id)), None)
+                        opp = next((c for c in comps if str(c.get("team", {}).get("id")) != str(team_id)), None)
+                        if me and opp:
+                            mg = int(float(me.get("score", {}).get("value", 0) if isinstance(me.get("score"), dict) else me.get("score", 0)))
+                            og = int(float(opp.get("score", {}).get("value", 0) if isinstance(opp.get("score"), dict) else opp.get("score", 0)))
+                            completed.append((ev.get("date", ""), mg, og, opp.get("team", {}).get("shortDisplayName", "")))
+            last5 = completed[-5:]
+            res["played_5"] = len(last5)
+            for dt_s, mg, og, opp_n in last5:
+                if og == 0:
+                    res["clean_sheets"] += 1
+                if mg > 0 and og > 0:
+                    res["btts"] += 1
+                res["recent_scores"].append(f"{mg}-{og} ({opp_n})")
+            if last5 and last5[-1][0]:
+                try:
+                    last_dt = datetime.datetime.fromisoformat(last5[-1][0].replace("Z", "+00:00"))
+                    res["fatigue_days"] = max(0, (now_dt - last_dt).days)
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+    try:
+        tr = requests.get(f"{URL_API}{league_code}/teams/{team_id}", headers=HEADERS, timeout=7)
+        if tr.status_code == 200:
+            t_data = tr.json().get("team", {})
+            res["injuries_cnt"] = len(t_data.get("injuries", []))
+            for cat in t_data.get("record", {}).get("items", []):
+                for st_i in cat.get("stats", []):
+                    if st_i.get("name") == "shotsOnTarget":
+                        res["sot_pg"] = round(float(st_i.get("value", 0)), 1)
+                    elif st_i.get("name") == "totalShots":
+                        res["shots_pg"] = round(float(st_i.get("value", 0)), 1)
+    except Exception:
+        pass
+    return res
+
+@st.cache_data(ttl=900, show_spinner=False)
+def fetch_official_bulletin():
+    fixtures = []
+    for idx, url in enumerate([URL_TOTO_1, URL_TOTO_2]):
+        try:
+            r = requests.get(url, headers=HEADERS, timeout=8)
+            if r.status_code != 200:
+                continue
+            if idx == 0:
+                for ev in r.json().get("data", {}).get("events", []):
+                    hn, an = ev.get("hn", "").strip(), ev.get("an", "").strip()
+                    if hn and an:
+                        fixtures.append((hn, an))
+                    if len(fixtures) == 15:
+                        return fixtures, "Türkiye Spor Toto Resmi Haftalık Bülten"
+            else:
+                pairs = re.findall(r'"HomeTeamName"\s*:\s*"([^"]+)"[^}]*"AwayTeamName"\s*:\s*"([^"]+)"', r.text)
+                for hn, an in pairs[:15]:
+                    fixtures.append((hn.strip(), an.strip()))
+                if len(fixtures) == 15:
+                    return fixtures, "Nesine Spor Toto Resmi Bülteni"
+        except Exception:
+            continue
+
+    for code, _ in ESPN_LEAGUES[:8]:
+        try:
+            r = requests.get(f"{URL_API}{code}/scoreboard", headers=HEADERS, timeout=8)
+            if r.status_code != 200:
+                continue
+            for ev in r.json().get("events", []):
+                comps = ev.get("competitions", [{}])[0].get("competitors", [])
+                if len(comps) == 2:
+                    h = next((c["team"]["displayName"] for c in comps if c.get("homeAway") == "home"), comps[0]["team"]["displayName"])
+                    a = next((c["team"]["displayName"] for c in comps if c.get("homeAway") == "away"), comps[1]["team"]["displayName"])
+                    fixtures.append((h, a))
+                if len(fixtures) == 15:
+                    break
+        except Exception:
+            continue
+        if len(fixtures) == 15:
+            break
+    return fixtures[:15], "Süper Lig & Avrupa Haftalık Maç Akışı"
