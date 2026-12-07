@@ -3,7 +3,6 @@ import unicodedata
 import requests
 import pandas as pd
 import streamlit as st
-from bs4 import BeautifulSoup
 
 st.set_page_config(page_title="PusulaToto | Gerçek Veri Analizi", page_icon="⚽", layout="wide")
 
@@ -53,7 +52,7 @@ def normalize_name(name):
     s = re.sub(r"\b(fk|sk|fc|cf|sc|ac|as|us|cd|ud|rc|rcd|afc|bsc|tsv|vfb|vfl|sv|1\.|jk)\b", " ", s)
     s = re.sub(r"\s+", " ", re.sub(r"[^a-z0-9\s&]", " ", s)).strip()
     return TEAM_ALIASES.get(s, s)
-  @st.cache_data(ttl=1800, show_spinner=False)
+@st.cache_data(ttl=1800, show_spinner=False)
 def fetch_all_standings():
     db = {}
     api_root = "".join(["https://", "site.web.api.", "https://espn.com"])
@@ -128,13 +127,15 @@ def form_score(form_str):
     pts, cnt = 0, 0
     for ch in form_str[-5:].upper():
         if ch == "W":
-            pts += 3; cnt += 1
+            pts += 3
+            cnt += 1
         elif ch in ("D", "T"):
-            pts += 1; cnt += 1
+            pts += 1
+            cnt += 1
         elif ch == "L":
             cnt += 1
     return (pts / (cnt * 3)) if cnt > 0 else 0.5
-  def analyze_match(home_name, away_name, db):
+def analyze_match(home_name, away_name, db):
     h_st, a_st = match_team(home_name, db), match_team(away_name, db)
     if h_st and a_st:
         h_str = (h_st["ppg"] / 3.0) * 0.45 + form_score(h_st["form"]) * 0.25 + max(0.0, min(1.0, (h_st["gf_pg"] - h_st["ga_pg"] + 2.0) / 4.0)) * 0.20 + 0.10
@@ -173,7 +174,8 @@ def optimize_coupon(results, max_columns):
     ranked = sorted(range(len(results)), key=lambda i: results[i]["conf"])
     def calc(ch):
         t = 1
-        for c in ch: t *= len(c)
+        for c in ch:
+            t *= len(c)
         return t
     for idx in ranked:
         r = results[idx]
@@ -181,12 +183,14 @@ def optimize_coupon(results, max_columns):
         if len(choices[idx]) == 1:
             test = [list(c) for c in choices]
             test[idx] = sorted([ord_k[0], ord_k[1]], key=lambda x: ["1", "0", "2"].index(x))
-            if calc(test) <= max_columns: choices = test
+            if calc(test) <= max_columns:
+                choices = test
     for idx in ranked:
         if len(choices[idx]) == 2:
             test = [list(c) for c in choices]
             test[idx] = ["1", "0", "2"]
-            if calc(test) <= max_columns: choices = test
+            if calc(test) <= max_columns:
+                choices = test
     return ["-".join(c) for c in choices]
 
 st.title("⚽ PusulaToto | Gerçek Veri Tabanlı 15 Maç Analizi")
@@ -218,7 +222,8 @@ if not parsed:
 results = [analyze_match(h, a, standings_db) for h, a in parsed[:15]]
 b_picks = optimize_coupon(results, max_cols)
 total_cols = 1
-for bp in b_picks: total_cols *= len(bp.split("-"))
+for bp in b_picks:
+    total_cols *= len(bp.split("-"))
 
 c1, c2, c3 = st.columns(3)
 c1.metric("Analiz Edilen Maç", f"{len(results)} Maç")
