@@ -10,18 +10,40 @@ def match_team(team_name, db):
             return v
     return None
 
-def _form_score(form_str):
-    if not form_str:
-        return 0.5
-    pts, cnt = 0, 0
-    for ch in form_str[-5:].upper():
-        if ch == "W":
-            pts += 3; cnt += 1
-        elif ch in ("D", "T"):
-            pts += 1; cnt += 1
-        elif ch == "L":
-            cnt += 1
-    return (pts / (cnt * 3)) if cnt > 0 else 0.5
+def _calc_real_form(form_str, recent_scores):
+    if form_str:
+        pts, cnt = 0, 0
+        for ch in form_str[-5:].upper():
+            if ch == "W":
+                pts += 3; cnt += 1
+            elif ch in ("D", "T"):
+                pts += 1; cnt += 1
+            elif ch == "L":
+                cnt += 1
+        if cnt > 0:
+            return pts / (cnt * 3)
+    if recent_scores:
+        pts, cnt = 0, 0
+        for sc in recent_scores[-5:]:
+            parts = sc.split(" ")[0].split("-")
+            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                mg, og = int(parts[0]), int(parts[1])
+                pts += 3 if mg > og else (1 if mg == og else 0)
+                cnt += 1
+        if cnt > 0:
+            return pts / (cnt * 3)
+    return 0.5
+
+def _rec_to_ppg(rec_str, fallback_ppg):
+    if not rec_str or "-" not in str(rec_str):
+        return fallback_ppg
+    parts = str(rec_str).split("-")
+    if len(parts) == 3 and all(p.isdigit() for p in parts):
+        w, d, l = int(parts[0]), int(parts[1]), int(parts[2])
+        gp = w + d + l
+        if gp > 0:
+            return round((w * 3 + d) / gp, 2)
+    return fallback_ppg
 
 def _ml_to_prob(ml):
     if ml is None:
@@ -58,9 +80,14 @@ def full_match_analysis(home_name, away_name, db, odds_map):
     if h_st and a_st:
         h_deep = fetch_team_deep_metrics(h_st["id"], h_st["code"])
         a_deep = fetch_team_deep_metrics(a_st["id"], a_st["code"])
-        hf, af = _form_score(h_st["form"]), _form_score(a_st["form"])
+        hf = _calc_real_form(h_st["form"], h_deep["recent_scores"])
+        af = _calc_real_form(a_st["form"], a_deep["recent_scores"])
 
-        # Fikstür yorgunluğu & sakatlık cezaları
+        h_rec_str = h_st["home_rec"] if h_st["home_rec"] != "-" else (h_deep.get("calc_home_rec") or "-")
+        a_rec_str = a_st["away_rec"] if a_st["away_rec"] != "-" else (a_deep.get("calc_away_rec") or "-")
+        h_home_ppg = _rec_to_ppg(h_rec_str, h_st["home_ppg"])
+        a_away_ppg = _rec_to_ppg(a_rec_str, a_st["away_ppg"])
+
         h_pen = 0.0
         a_pen = 0.0
         alerts = []
@@ -77,21 +104,18 @@ def full_match_analysis(home_name, away_name, db, odds_map):
             a_pen += min(0.10, a_deep["injuries_cnt"] * 0.02)
             alerts.append(f"🏥 {away_name} kadrosunda {a_deep['injuries_cnt']} eksik/sakat")
 
-        # 5 Katmanlı 0-100 Güç Skorları
         h_att = min(100, max(20, round((h_st["gf_pg"] / 2.6) * 80 + hf * 20)))
         a_att = min(100, max(20, round((a_st["gf_pg"] / 2.6) * 80 + af * 20)))
         h_def = min(100, max(20, round(max(0, (2.2 - h_st["ga_pg"]) / 2.2) * 75 + (h_deep["clean_sheets"] / 5.0) * 25)))
         a_def = min(100, max(20, round(max(0, (2.2 - a_st["ga_pg"]) / 2.2) * 75 + (a_deep["clean_sheets"] / 5.0) * 25)))
-        h_venue = min(100, max(20, round((h_st["home_ppg"] / 3.0) * 100)))
-        a_venue = min(100, max(20, round((a_st["away_ppg"] / 3.0) * 100)))
+        h_venue = min(100, max(20, round((h_home_ppg / 3.0) * 100)))
+        a_venue = min(100, max(20, round((a_away_ppg / 3.0) * 100)))
 
-        # Poisson Beklenen Gol (xG) + Yorgunluk & İç/Dış Saha Düzeltmesi
-        lam_h = max(0.35, min(3.4, ((h_st["gf_pg"] + a_st["ga_pg"]) / 2.0) * (0.86 + 0.28 * hf) * (0.94 + 0.12 * (h_st["home_ppg"] / 3.0)) * (1.0 - h_pen)))
-        lam_a = max(0.25, min(3.0, ((a_st["gf_pg"] + h_st["ga_pg"]) / 2.0) * (0.86 + 0.28 * af) * (0.88 + 0.14 * (a_st["away_ppg"] / 3.0)) * (1.0 - a_pen)))
+        lam_h = max(0.35, min(3.4, ((h_st["gf_pg"] + a_st["ga_pg"]) / 2.0) * (0.86 + 0.28 * hf) * (0.94 + 0.12 * (h_home_ppg / 3.0)) * (1.0 - h_pen)))
+        lam_a = max(0.25, min(3.0, ((a_st["gf_pg"] + h_st["ga_pg"]) / 2.0) * (0.86 + 0.28 * af) * (0.88 + 0.14 * (a_away_ppg / 3.0)) * (1.0 - a_pen)))
         p1, p0, p2, top_score = _poisson_probs(lam_h, lam_a)
 
-        # Piyasa Oran & Value Sapma Kontrolü
-        mkt = odds_map.get((normalize_name(h_st["name"]), normalize_name(a_st["name"]))) or odds_map.get((normalize_name(home_name), normalize_name(away_name)))
+        mkt = odds_map.get((h_st["id"], a_st["id"])) or odds_map.get((normalize_name(h_st["name"]), normalize_name(a_st["name"]))) or odds_map.get((normalize_name(home_name), normalize_name(away_name)))
         mkt_note = "Piyasa oranı bu lig için henüz açılmamış"
         value_flag = None
         if mkt:
@@ -109,21 +133,23 @@ def full_match_analysis(home_name, away_name, db, odds_map):
 
         reasons = [
             f"{h_st['league']} (#{h_st['rank']} vs #{a_st['rank']})",
-            f"İç/Dış Puan: {h_st['home_ppg']} ({h_st['home_rec']}) vs {a_st['away_ppg']} ({a_st['away_rec']})",
+            f"İç/Dış Puan: {h_home_ppg} ({h_rec_str}) vs {a_away_ppg} ({a_rec_str})",
             f"xG Beklentisi: {lam_h:.2f} - {lam_a:.2f} (Olası Skor: {top_score})",
             f"Son 5 Clean Sheet: {h_deep['clean_sheets']}/5 vs {a_deep['clean_sheets']}/5"
         ]
         if value_flag:
             alerts.insert(0, value_flag)
 
+        h_inj_txt = f"{h_deep['injuries_cnt']} eksik" + (f": {', '.join(h_deep['injury_names'])}" if h_deep.get("injury_names") else "")
+        a_inj_txt = f"{a_deep['injuries_cnt']} eksik" + (f": {', '.join(a_deep['injury_names'])}" if a_deep.get("injury_names") else "")
         evidence = {
             "Lig & Sıralama": f"{h_st['league']} ({h_st['rank']}. sıra vs {a_st['rank']}. sıra)",
-            "İç Saha vs Dış Saha Serisi": f"Ev: {h_st['home_rec']} ({h_st['home_ppg']} puan/maç) | Dep: {a_st['away_rec']} ({a_st['away_ppg']} puan/maç)",
+            "İç Saha vs Dış Saha Serisi": f"Ev: {h_rec_str} ({h_home_ppg} puan/maç) | Dep: {a_rec_str} ({a_away_ppg} puan/maç)",
             "Son 5 Maç Skorları (Ev)": ", ".join(h_deep["recent_scores"]) or "-",
             "Son 5 Maç Skorları (Dep)": ", ".join(a_deep["recent_scores"]) or "-",
             "Son 5 Maç Gol Yememe / KG": f"Ev CS:{h_deep['clean_sheets']}/5 KG:{h_deep['btts']}/5 | Dep CS:{a_deep['clean_sheets']}/5 KG:{a_deep['btts']}/5",
             "Maç Başı Şut / İsabetli Şut": f"Ev: {h_deep['shots_pg'] or '-'} / {h_deep['sot_pg'] or '-'} | Dep: {a_deep['shots_pg'] or '-'} / {a_deep['sot_pg'] or '-'}",
-            "Dinlenme Süresi & Sakatlık": f"Ev: {h_deep['fatigue_days'] if h_deep['fatigue_days'] is not None else 'Normal'} gün dinlendi ({h_deep['injuries_cnt']} eksik{': ' + ', '.join(h_deep['injury_names']) if h_deep.get('injury_names') else ''}) | Dep: {a_deep['fatigue_days'] if a_deep['fatigue_days'] is not None else 'Normal'} gün dinlendi ({a_deep['injuries_cnt']} eksik{': ' + ', '.join(a_deep['injury_names']) if a_deep.get('injury_names') else ''})",
+            "Dinlenme Süresi & Sakatlık": f"Ev: {h_deep['fatigue_days'] if h_deep['fatigue_days'] is not None else 'Normal'} gün dinlendi ({h_inj_txt}) | Dep: {a_deep['fatigue_days'] if a_deep['fatigue_days'] is not None else 'Normal'} gün dinlendi ({a_inj_txt})",
             "Piyasa Karşılaştırması": mkt_note,
         }
         scores = {"h_att": h_att, "a_att": a_att, "h_def": h_def, "a_def": a_def, "h_form": round(hf * 100), "a_form": round(af * 100), "h_venue": h_venue, "a_venue": a_venue}
