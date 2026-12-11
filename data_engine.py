@@ -79,13 +79,15 @@ def _extract_score(sc_obj):
         return 0
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_master_database():
-    db, odds_map = {}, {}
+    db, odds_map, finished_scores = {}, {}, {}
     for code, league_name in ESPN_LEAGUES:
         try:
             r = requests.get(f"{URL_WEB}{code}/standings", headers=HEADERS, timeout=10)
             if r.status_code == 200:
                 for grp in (r.json().get("children") or [r.json()]):
-                    for idx, entry in enumerate(grp.get("standings", {}).get("entries", []), start=1):
+                    entries = grp.get("standings", {}).get("entries", [])
+                    total_teams = max(1, len(entries))
+                    for idx, entry in enumerate(entries, start=1):
                         team = entry.get("team", {})
                         tid = str(team.get("id", ""))
                         raw_name = team.get("displayName") or team.get("name") or ""
@@ -102,8 +104,9 @@ def fetch_master_database():
                         a_rec = _parse_rec(disp_map.get("Away") or disp_map.get("away"))
                         info = {
                             "id": tid, "code": code, "name": raw_name, "league": league_name,
-                            "rank": int(st_map.get("rank", idx)), "gp": gp, "pts": pts,
-                            "ppg": round(pts / gp, 2), "gf_pg": round(gf / gp, 2), "ga_pg": round(ga / gp, 2),
+                            "rank": int(st_map.get("rank", idx)), "total_teams": total_teams,
+                            "gp": gp, "pts": pts, "ppg": round(pts / gp, 2),
+                            "gf_pg": round(gf / gp, 2), "ga_pg": round(ga / gp, 2),
                             "form": disp_map.get("form", ""),
                             "home_ppg": h_rec["ppg"] if h_rec else round(min(3.0, (pts / gp) * 1.15), 2),
                             "away_ppg": a_rec["ppg"] if a_rec else round(max(0.0, (pts / gp) * 0.85), 2),
@@ -128,6 +131,11 @@ def fetch_master_database():
                         hid, aid = str(hc["team"].get("id", "")), str(ac["team"].get("id", ""))
                         if hid and normalize_name(h) in db: db[normalize_name(h)]["id"] = hid
                         if aid and normalize_name(a) in db: db[normalize_name(a)]["id"] = aid
+                        st_obj = comp.get("status", {}).get("type", {})
+                        if st_obj.get("completed") is True or "FINAL" in str(st_obj.get("name", "")).upper():
+                            hg, ag = _extract_score(hc.get("score")), _extract_score(ac.get("score"))
+                            res_code = "1" if hg > ag else ("0" if hg == ag else "2")
+                            finished_scores[(normalize_name(h), normalize_name(a))] = {"score": f"{hg}-{ag}", "res": res_code}
                         if comp.get("odds"):
                             o0 = comp["odds"][0]
                             pay = {"h_ml": o0.get("homeTeamOdds", {}).get("moneyLine"), "d_ml": o0.get("drawOdds", {}).get("moneyLine"), "a_ml": o0.get("awayTeamOdds", {}).get("moneyLine"), "provider": o0.get("provider", {}).get("name", "Canlı Piyasa")}
@@ -135,11 +143,11 @@ def fetch_master_database():
                             if hid and aid: odds_map[(hid, aid)] = pay
         except Exception:
             pass
-    return db, odds_map
+    return db, odds_map, finished_scores
 
 @st.cache_data(ttl=1800, show_spinner=False)
-def fetch_team_deep_metrics(team_id, league_code):
-    res = {"clean_sheets": 0, "btts": 0, "played_5": 0, "fatigue_days": None, "injuries_cnt": 0, "injury_names": [], "recent_scores": [], "calc_home_rec": None, "calc_away_rec": None}
+def fetch_team_deep_metrics(team_id, league_code, opp_id=None):
+    res = {"clean_sheets": 0, "btts": 0, "unbeaten_5": 0, "fatigue_days": None, "recent_scores": [], "calc_home_rec": None, "calc_away_rec": None, "h2h_list": [], "h2h_w": 0, "h2h_d": 0, "h2h_l": 0}
     if not team_id or not league_code: return res
     events_found = []
     for base_u in (URL_API, URL_WEB):
@@ -166,6 +174,12 @@ def fetch_team_deep_metrics(team_id, league_code):
                     if me and opp:
                         mg, og = _extract_score(me.get("score")), _extract_score(opp.get("score"))
                         is_home = (me.get("homeAway") == "home")
+                        opp_tid = str(opp.get("team", {}).get("id", ""))
+                        if opp_id and opp_tid == str(opp_id):
+                            res["h2h_list"].append(f"{mg}-{og} ({'E' if is_home else 'D'})")
+                            if mg > og: res["h2h_w"] += 1
+                            elif mg == og: res["h2h_d"] += 1
+                            else: res["h2h_l"] += 1
                         if is_home:
                             hw += int(mg > og); hd += int(mg == og); hl += int(mg < og)
                         else:
@@ -176,10 +190,10 @@ def fetch_team_deep_metrics(team_id, league_code):
         if hw + hd + hl > 0: res["calc_home_rec"] = f"{hw}-{hd}-{hl}"
         if aw + ad + al > 0: res["calc_away_rec"] = f"{aw}-{ad}-{al}"
         last5 = completed[-5:]
-        res["played_5"] = len(last5)
         for dt_s, mg, og, opp_n, v_tag in last5:
             if og == 0: res["clean_sheets"] += 1
             if mg > 0 and og > 0: res["btts"] += 1
+            if mg >= og: res["unbeaten_5"] += 1
             res["recent_scores"].append(f"{mg}-{og} ({opp_n} {v_tag})")
         if last5 and last5[-1][0]:
             try:
