@@ -72,7 +72,7 @@ def _poisson_probs(lam_h, lam_a):
     tot = max(0.001, p1 + p0 + p2)
     r1, r0 = round((p1 / tot) * 100), round((p0 / tot) * 100)
     return r1, r0, max(1, 100 - r1 - r0), best_score
-def full_match_analysis(home_name, away_name, db, odds_map, w_venue=0.40, w_form=0.35, w_mkt=0.25):
+def full_match_analysis(home_name, away_name, db, odds_map, mode="Dengeli VIP Mod"):
     h_st, a_st = match_team(home_name, db), match_team(away_name, db)
     if h_st and a_st:
         h_deep = fetch_team_deep_metrics(h_st["id"], h_st["code"])
@@ -94,10 +94,18 @@ def full_match_analysis(home_name, away_name, db, odds_map, w_venue=0.40, w_form
         a_def = min(100, max(20, round(max(0, (2.2 - a_st["ga_pg"]) / 2.2) * 75 + (a_deep["clean_sheets"] / 5.0) * 25)))
         h_venue, a_venue = min(100, max(20, round((h_home_ppg / 3.0) * 100))), min(100, max(20, round((a_away_ppg / 3.0) * 100)))
 
-        v_mult_h = 1.0 + (h_home_ppg - 1.35) * 0.25 * (w_venue / 0.40)
-        v_mult_a = 1.0 + (a_away_ppg - 1.15) * 0.25 * (w_venue / 0.40)
-        f_mult_h = 1.0 + (hf - 0.50) * 0.45 * (w_form / 0.35)
-        f_mult_a = 1.0 + (af - 0.50) * 0.45 * (w_form / 0.35)
+        # Seçilen moda göre gerçek hesaplama ağırlıkları
+        if mode == "Sürpriz Avcısı Modu":
+            v_pow, f_pow, mkt_w = 0.35, 0.30, 0.05
+        elif mode == "Garantici Banko Mod":
+            v_pow, f_pow, mkt_w = 0.22, 0.38, 0.40
+        else:
+            v_pow, f_pow, mkt_w = 0.28, 0.42, 0.25
+
+        v_mult_h = 1.0 + (h_home_ppg - 1.35) * v_pow
+        v_mult_a = 1.0 + (a_away_ppg - 1.15) * v_pow
+        f_mult_h = 1.0 + (hf - 0.50) * f_pow
+        f_mult_a = 1.0 + (af - 0.50) * f_pow
 
         lam_h = max(0.35, min(3.4, ((h_st["gf_pg"] + a_st["ga_pg"]) / 2.0) * v_mult_h * f_mult_h * (1.0 - h_pen)))
         lam_a = max(0.25, min(3.0, ((a_st["gf_pg"] + h_st["ga_pg"]) / 2.0) * v_mult_a * f_mult_a * (1.0 - a_pen)))
@@ -119,9 +127,35 @@ def full_match_analysis(home_name, away_name, db, odds_map, w_venue=0.40, w_form
                 elif p0 - mp0 >= 7: value_flag = f"💎 VALUE (0): Beraberlik +%{p0 - mp0} değer taşıyor (Oran: {dd})"
                 elif mp1 - p1 >= 9: value_flag = f"🪤 TUZAK FAVORİ (1): Piyasa +%{mp1 - p1} şişirilmiş (Oran: {dh})"
                 elif mp2 - p2 >= 9: value_flag = f"🪤 TUZAK FAVORİ (2): Piyasa +%{mp2 - p2} şişirilmiş (Oran: {da})"
-                p1 = round(p1 * (1.0 - w_mkt) + mp1 * w_mkt)
-                p0 = round(p0 * (1.0 - w_mkt) + mp0 * w_mkt)
+                p1 = round(p1 * (1.0 - mkt_w) + mp1 * mkt_w)
+                p0 = round(p0 * (1.0 - mkt_w) + mp0 * mkt_w)
                 p2 = max(1, 100 - p1 - p0)
+
+        # Modun tüm maçlarda somut dağılım etkisi (oran olsun veya olmasın)
+        if mode == "Sürpriz Avcısı Modu":
+            # Favoriyi %18 törpüleyip beraberlik ve deplasman sürprizine dağıt
+            if p1 > p2:
+                shift = round((p1 - p2) * 0.25)
+                p1 = max(15, p1 - shift)
+                p0 = min(45, p0 + round(shift * 0.55))
+                p2 = max(10, 100 - p1 - p0)
+            elif p2 > p1:
+                shift = round((p2 - p1) * 0.25)
+                p2 = max(15, p2 - shift)
+                p0 = min(45, p0 + round(shift * 0.55))
+                p1 = max(10, 100 - p2 - p0)
+        elif mode == "Garantici Banko Mod":
+            # Güçlü olan tarafı %20 keskinleştir
+            if p1 > p2:
+                boost = round((100 - p1) * 0.18)
+                p1 = min(82, p1 + boost)
+                p0 = max(10, p0 - round(boost * 0.5))
+                p2 = max(5, 100 - p1 - p0)
+            elif p2 > p1:
+                boost = round((100 - p2) * 0.18)
+                p2 = min(82, p2 + boost)
+                p0 = max(10, p0 - round(boost * 0.5))
+                p1 = max(5, 100 - p2 - p0)
 
         reasons = [f"{h_st['league']} (#{h_st['rank']} vs #{a_st['rank']})", f"İç/Dış Puan: {h_home_ppg} ({h_rec_str}) vs {a_away_ppg} ({a_rec_str})", f"xG: {lam_h:.2f}-{lam_a:.2f} (Skor: {top_score})", f"CS: {h_deep['clean_sheets']}/5 vs {a_deep['clean_sheets']}/5"]
         if dec_odds_str != "-": reasons.append(f"Oran: {dec_odds_str}")
@@ -144,15 +178,16 @@ def full_match_analysis(home_name, away_name, db, odds_map, w_venue=0.40, w_form
 
     probs = sorted([("1", p1), ("0", p0), ("2", p2)], key=lambda x: x[1], reverse=True)
     t1_k, t1_v = probs[0]; t2_k, t2_v = probs[1]
-    if t1_v >= 55: pick, tag, badge = t1_k, "BANKO", "badge-banko"
-    elif t1_v + t2_v >= 76: pick, tag, badge = "-".join(sorted([t1_k, t2_k], key=lambda x: ["1", "0", "2"].index(x))), "ÇİFTE ŞANS", "badge-cifte"
+    banko_limit = 50 if mode == "Garantici Banko Mod" else (60 if mode == "Sürpriz Avcısı Modu" else 55)
+    if t1_v >= banko_limit: pick, tag, badge = t1_k, "BANKO", "badge-banko"
+    elif t1_v + t2_v >= 75: pick, tag, badge = "-".join(sorted([t1_k, t2_k], key=lambda x: ["1", "0", "2"].index(x))), "ÇİFTE ŞANS", "badge-cifte"
     else: pick, tag, badge = "1-0-2", "RİSKLİ / KAPALI", "badge-risk"
     return {"home": home_name, "away": away_name, "p1": p1, "p0": p0, "p2": p2, "pick": pick, "tag": tag, "badge": badge, "reasons": reasons, "alerts": alerts, "evidence": evidence, "scores": scores, "conf": t1_v - t2_v}
 
-def build_strategy_coupon(results, max_columns, strategy="Dengeli Analiz"):
+def build_strategy_coupon(results, max_columns, mode="Dengeli VIP Mod"):
     choices = [[r["pick"].split("-")[0]] for r in results]
-    if strategy == "Sürpriz Avcısı (Yüksek İkramiye)": ranked = sorted(range(len(results)), key=lambda i: (0 if results[i]["alerts"] else 1, results[i]["conf"]))
-    elif strategy == "Banko Ağırlıklı (Düşük Risk)": ranked = sorted(range(len(results)), key=lambda i: results[i]["conf"])
+    if mode == "Sürpriz Avcısı Modu": ranked = sorted(range(len(results)), key=lambda i: (0 if results[i]["alerts"] else 1, results[i]["conf"]))
+    elif mode == "Garantici Banko Mod": ranked = sorted(range(len(results)), key=lambda i: results[i]["conf"])
     else: ranked = sorted(range(len(results)), key=lambda i: results[i]["conf"] - (6 if results[i]["alerts"] else 0))
     def calc(ch):
         t = 1
@@ -169,4 +204,3 @@ def build_strategy_coupon(results, max_columns, strategy="Dengeli Analiz"):
             test = [list(c) for c in choices]; test[idx] = ["1", "0", "2"]
             if calc(test) <= max_columns: choices = test
     return ["-".join(c) for c in choices]
-    
