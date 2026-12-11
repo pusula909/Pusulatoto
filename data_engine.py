@@ -65,7 +65,8 @@ def normalize_name(name):
 
 def _parse_rec(rec_str):
     m = re.match(r"(\d+)-(\d+)-(\d+)", str(rec_str or "").strip())
-    if not m: return None
+    if not m:
+        return None
     w, d, l = int(m.group(1)), int(m.group(2)), int(m.group(3))
     gp = max(1, w + d + l)
     return {"gp": gp, "w": w, "d": d, "l": l, "ppg": round((w * 3 + d) / gp, 2)}
@@ -81,6 +82,7 @@ def _extract_score(sc_obj):
 def fetch_master_database():
     db, odds_map, finished_scores = {}, {}, {}
     for code, league_name in ESPN_LEAGUES:
+        is_uefa = code.startswith("uefa.")
         try:
             r = requests.get(f"{URL_WEB}{code}/standings", headers=HEADERS, timeout=10)
             if r.status_code == 200:
@@ -114,7 +116,10 @@ def fetch_master_database():
                             "away_rec": disp_map.get("Away") or disp_map.get("away") or "-",
                         }
                         for cand in {normalize_name(raw_name), normalize_name(short_name)}:
-                            if cand: db[cand] = info
+                            if cand:
+                                if is_uefa and cand in db:
+                                    continue
+                                db[cand] = info
         except Exception:
             pass
 
@@ -129,8 +134,10 @@ def fetch_master_database():
                         ac = next((c for c in comps if c.get("homeAway") == "away"), comps[1])
                         h, a = hc["team"]["displayName"], ac["team"]["displayName"]
                         hid, aid = str(hc["team"].get("id", "")), str(ac["team"].get("id", ""))
-                        if hid and normalize_name(h) in db: db[normalize_name(h)]["id"] = hid
-                        if aid and normalize_name(a) in db: db[normalize_name(a)]["id"] = aid
+                        if hid and normalize_name(h) in db and not is_uefa:
+                            db[normalize_name(h)]["id"] = hid
+                        if aid and normalize_name(a) in db and not is_uefa:
+                            db[normalize_name(a)]["id"] = aid
                         st_obj = comp.get("status", {}).get("type", {})
                         if st_obj.get("completed") is True or "FINAL" in str(st_obj.get("name", "")).upper():
                             hg, ag = _extract_score(hc.get("score")), _extract_score(ac.get("score"))
@@ -140,25 +147,28 @@ def fetch_master_database():
                             o0 = comp["odds"][0]
                             pay = {"h_ml": o0.get("homeTeamOdds", {}).get("moneyLine"), "d_ml": o0.get("drawOdds", {}).get("moneyLine"), "a_ml": o0.get("awayTeamOdds", {}).get("moneyLine"), "provider": o0.get("provider", {}).get("name", "Canlı Piyasa")}
                             odds_map[(normalize_name(h), normalize_name(a))] = pay
-                            if hid and aid: odds_map[(hid, aid)] = pay
+                            if hid and aid:
+                                odds_map[(hid, aid)] = pay
         except Exception:
             pass
     return db, odds_map, finished_scores
-
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_team_deep_metrics(team_id, league_code, opp_id=None):
     res = {"clean_sheets": 0, "btts": 0, "unbeaten_5": 0, "fatigue_days": None, "recent_scores": [], "calc_home_rec": None, "calc_away_rec": None, "h2h_list": [], "h2h_w": 0, "h2h_d": 0, "h2h_l": 0}
-    if not team_id or not league_code: return res
+    if not team_id or not league_code:
+        return res
     events_found = []
     for base_u in (URL_API, URL_WEB):
         for suffix in ("?seasontype=2", ""):
             try:
                 r = requests.get(f"{base_u}{league_code}/teams/{team_id}/schedule{suffix}", headers=HEADERS, timeout=8)
                 if r.status_code == 200 and r.json().get("events"):
-                    events_found = r.json()["events"]; break
+                    events_found = r.json()["events"]
+                    break
             except Exception:
                 continue
-        if events_found: break
+        if events_found:
+            break
 
     now_dt = datetime.datetime.now(datetime.timezone.utc)
     if events_found:
@@ -167,6 +177,15 @@ def fetch_team_deep_metrics(team_id, league_code, opp_id=None):
             comp = ev.get("competitions", [{}])[0]
             st_obj = comp.get("status", {}).get("type", {})
             if st_obj.get("completed") is True or "FINAL" in str(st_obj.get("name", "")).upper():
+                ev_dt_str = ev.get("date", "")
+                is_just_finished = False
+                if ev_dt_str:
+                    try:
+                        ev_dt = datetime.datetime.fromisoformat(ev_dt_str.replace("Z", "+00:00"))
+                        if abs((now_dt - ev_dt).total_seconds()) < 18 * 3600:
+                            is_just_finished = True
+                    except Exception:
+                        pass
                 comps = comp.get("competitors", [])
                 if len(comps) == 2:
                     me = next((c for c in comps if str(c.get("team", {}).get("id")) == str(team_id)), None)
@@ -175,7 +194,7 @@ def fetch_team_deep_metrics(team_id, league_code, opp_id=None):
                         mg, og = _extract_score(me.get("score")), _extract_score(opp.get("score"))
                         is_home = (me.get("homeAway") == "home")
                         opp_tid = str(opp.get("team", {}).get("id", ""))
-                        if opp_id and opp_tid == str(opp_id):
+                        if opp_id and opp_tid == str(opp_id) and not is_just_finished:
                             res["h2h_list"].append(f"{mg}-{og} ({'E' if is_home else 'D'})")
                             if mg > og: res["h2h_w"] += 1
                             elif mg == og: res["h2h_d"] += 1
@@ -185,7 +204,8 @@ def fetch_team_deep_metrics(team_id, league_code, opp_id=None):
                         else:
                             aw += int(mg > og); ad += int(mg == og); al += int(mg < og)
                         opp_n = opp.get("team", {}).get("shortDisplayName") or opp.get("team", {}).get("displayName", "")
-                        completed.append((ev.get("date", ""), mg, og, opp_n, "E" if is_home else "D"))
+                        if not is_just_finished:
+                            completed.append((ev_dt_str, mg, og, opp_n, "E" if is_home else "D"))
         completed.sort(key=lambda x: x[0])
         if hw + hd + hl > 0: res["calc_home_rec"] = f"{hw}-{hd}-{hl}"
         if aw + ad + al > 0: res["calc_away_rec"] = f"{aw}-{ad}-{al}"
@@ -198,7 +218,8 @@ def fetch_team_deep_metrics(team_id, league_code, opp_id=None):
         if last5 and last5[-1][0]:
             try:
                 diff_d = (now_dt - datetime.datetime.fromisoformat(last5[-1][0].replace("Z", "+00:00"))).days
-                if 0 <= diff_d <= 35: res["fatigue_days"] = diff_d
+                if 1 <= diff_d <= 35:
+                    res["fatigue_days"] = diff_d
             except Exception:
                 pass
     return res
