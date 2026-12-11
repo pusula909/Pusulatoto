@@ -2,7 +2,7 @@ import re
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
-from data_engine import fetch_master_database, fetch_official_bulletin
+from data_engine import fetch_master_database, fetch_official_bulletin, normalize_name
 from analyzer import full_match_analysis, build_strategy_coupon
 
 st.set_page_config(page_title="PusulaToto VIP", page_icon="👑", layout="wide")
@@ -12,13 +12,15 @@ st.markdown("""
 .stApp { background: #090B10; color: #F8FAFC !important; }
 h1, h2, h3, p, span, label, div { color: #F8FAFC; }
 [data-testid="stMetric"] { background: #131824; border: 1px solid #D4AF37; border-radius: 12px; padding: 12px; }
-[data-testid="stMetricValue"] { color: #F3D06B !important; font-size: 28px !important; font-weight: 800 !important; }
+[data-testid="stMetricValue"] { color: #F3D06B !important; font-size: 26px !important; font-weight: 800 !important; }
 .match-card { background: #121722; border: 1px solid #2B3245; border-left: 4px solid #D4AF37; border-radius: 12px; padding: 15px; margin-bottom: 10px; }
+.badge-super { background: linear-gradient(135deg, #38BDF8, #0284C7); color: #FFFFFF !important; padding: 4px 10px; border-radius: 6px; font-weight: 800; font-size: 12px; }
 .badge-banko { background: #D4AF37; color: #090B10 !important; padding: 4px 10px; border-radius: 6px; font-weight: 800; font-size: 12px; }
 .badge-cifte { background: #10B981; color: #FFFFFF !important; padding: 4px 10px; border-radius: 6px; font-weight: 800; font-size: 12px; }
 .badge-risk { background: #F59E0B; color: #090B10 !important; padding: 4px 10px; border-radius: 6px; font-weight: 800; font-size: 12px; }
 .coupon-pill { background: #181E2C; border: 1px solid #D4AF37; color: #F3D06B !important; padding: 4px 10px; border-radius: 6px; font-weight: 700; font-size: 12px; }
-.alert-pill { background: #292010; border: 1px solid #D4AF37; color: #FDE68A !important; padding: 4px 9px; border-radius: 6px; font-size: 12px; display: inline-block; margin-top: 6px; }
+.alert-pill { background: #292010; border: 1px solid #D4AF37; color: #FDE68A !important; padding: 4px 9px; border-radius: 6px; font-size: 12px; display: inline-block; margin: 6px 6px 0 0; }
+.super-box { background: linear-gradient(90deg, rgba(56,189,248,0.14), rgba(19,24,36,0.95)); border: 1px solid #38BDF8; border-radius: 12px; padding: 14px 18px; margin-bottom: 16px; }
 .ev-table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .ev-table td { border: 1px solid #232B3E; padding: 7px 10px; color: #F8FAFC !important; background: #0C0F17; }
 .ev-table td:first-child { color: #F3D06B !important; font-weight: 700; width: 32%; background: #141926; }
@@ -35,7 +37,8 @@ def smart_parse_bulletin(raw_text):
             if len(parts) == 2:
                 h = re.sub(r"[^A-Za-zÇĞİÖŞÜçğıöşü0-9\.\&\s]", "", parts[0]).strip()
                 a = re.sub(r"[^A-Za-zÇĞİÖŞÜçğıöşü0-9\.\&\s]", "", parts[1]).strip()
-                if len(h) >= 3 and len(a) >= 3: cleaned.append((h, a))
+                if len(h) >= 3 and len(a) >= 3:
+                    cleaned.append((h, a))
     return cleaned[:15]
 
 if "vip_mode" not in st.session_state:
@@ -63,28 +66,32 @@ with st.sidebar:
         st.cache_data.clear()
         st.rerun()
 
-standings_db, odds_map = fetch_master_database()
+standings_db, odds_map, finished_scores = fetch_master_database()
 auto_matches, source_name = fetch_official_bulletin()
 st.info(f"📡 Veri Havuzu: **{len(standings_db)}** takım (17 Lig) • Aktif Mod: **{st.session_state.vip_mode}** • Bülten: **{source_name}**")
 
 with st.expander("📝 Haftalık 15 Maç Bülteni (Nesine / Bilyoner'den Kopyala Yapıştır)", expanded=True):
     default_txt = "\n".join([f"{h} - {a}" for h, a in auto_matches]) if auto_matches else ""
-    custom_txt = st.text_area("Maç Listesi:", value=default_txt, height=220)
+    custom_txt = st.text_area("Maç Listesi:", value=default_txt, height=210)
 
 parsed = smart_parse_bulletin(custom_txt)
 if not parsed:
     st.warning("Maç listesi bulunamadı.")
     st.stop()
-
 results = [full_match_analysis(h, a, standings_db, odds_map, st.session_state.vip_mode) for h, a in parsed[:15]]
 b_picks = build_strategy_coupon(results, max_cols, st.session_state.vip_mode)
 total_cols = 1
-for bp in b_picks: total_cols *= len(bp.split("-"))
+for bp in b_picks:
+    total_cols *= len(bp.split("-"))
 
-banko_cnt = sum(1 for r in results if r["tag"] == "BANKO")
+super_list = [f"<b>{i}. {r['home']} - {r['away']} ({r['pick']})</b>" for i, r in enumerate(results, 1) if r.get("is_super")]
+if super_list:
+    st.markdown(f"<div class='super-box'>💎 <b>Haftanın Kilit Süper Bankoları (Tüm Kriterler Onaylı):</b> {' &nbsp;|&nbsp; '.join(super_list)}</div>", unsafe_allow_html=True)
+
+banko_cnt = sum(1 for r in results if "BANKO" in r["tag"])
 c1, c2, c3, c4 = st.columns(4)
 c1.metric("Analiz Edilen", f"{len(results)} Maç")
-c2.metric("Banko Sayısı", f"{banko_cnt} Banko")
+c2.metric("Banko / Süper Banko", f"{banko_cnt} Maç")
 c3.metric("Oluşturulan Kolon", f"{total_cols} Kolon")
 c4.metric("Kupon Tutarı", f"{total_cols * kolon_birim:,.2f} TL")
 
@@ -93,17 +100,26 @@ labels = [f"{i}. {r['home'][:10]}-{r['away'][:10]}" for i, r in enumerate(result
 fig.add_trace(go.Bar(name="1", x=labels, y=[r["p1"] for r in results], marker_color="#D4AF37", text=[f"%{r['p1']}" for r in results], textposition="inside"))
 fig.add_trace(go.Bar(name="0", x=labels, y=[r["p0"] for r in results], marker_color="#475569", text=[f"%{r['p0']}" for r in results], textposition="inside"))
 fig.add_trace(go.Bar(name="2", x=labels, y=[r["p2"] for r in results], marker_color="#10B981", text=[f"%{r['p2']}" for r in results], textposition="inside"))
-fig.update_layout(barmode="stack", height=320, margin=dict(l=10, r=10, t=20, b=10), paper_bgcolor="#111520", plot_bgcolor="#111520", font=dict(color="#F8FAFC"))
+fig.update_layout(barmode="stack", height=310, margin=dict(l=10, r=10, t=20, b=10), paper_bgcolor="#111520", plot_bgcolor="#111520", font=dict(color="#F8FAFC"))
 st.plotly_chart(fig, use_container_width=True)
 
-rows = []
+rows, hit_cnt, played_cnt = [], 0, 0
 for i, (res, bp) in enumerate(zip(results, b_picks), start=1):
+    fin = finished_scores.get((normalize_name(res["home"]), normalize_name(res["away"])))
+    live_badge = ""
+    if fin:
+        played_cnt += 1
+        is_hit = fin["res"] in bp.split("-")
+        if is_hit:
+            hit_cnt += 1
+        live_badge = f"<span style='background:{'#10B981' if is_hit else '#EF4444'}; color:#fff; padding:3px 8px; border-radius:6px; font-size:12px; font-weight:700;'>MS: {fin['score']} ({'TUTTU' if is_hit else 'YATTI'})</span>"
+
     alert_html = "".join([f"<span class='alert-pill'>{a}</span>" for a in res["alerts"]])
     sc = res["scores"]
     st.markdown(f"""
     <div class="match-card">
       <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:6px;">
-        <b>{i}. {res['home']} - {res['away']}</b>
+        <b>{i}. {res['home']} - {res['away']} {live_badge}</b>
         <div><span class="{res['badge']}">{res['tag']} ({res['pick']})</span> <span class="coupon-pill">Kupon: {bp}</span></div>
       </div>
       <div style="margin-top:6px;"><b>1:</b> %{res['p1']} | <b>0:</b> %{res['p0']} | <b>2:</b> %{res['p2']} &bull; Hücum:{sc['h_att']}-{sc['a_att']} Sav:{sc['h_def']}-{sc['a_def']} Form:{sc['h_form']}-{sc['a_form']} Saha:{sc['h_venue']}-{sc['a_venue']}</div>
@@ -113,7 +129,10 @@ for i, (res, bp) in enumerate(zip(results, b_picks), start=1):
     with st.expander(f"🔬 {i}. Maç Kanıt Karnesi"):
         ev_rows = "".join([f"<tr><td>{k}</td><td>{v}</td></tr>" for k, v in res["evidence"].items()])
         st.markdown(f"<table class='ev-table'>{ev_rows}</table>", unsafe_allow_html=True)
-    rows.append({"No": i, "Maç": f"{res['home']} - {res['away']}", "1 (%)": res["p1"], "0 (%)": res["p0"], "2 (%)": res["p2"], "Durum": res["tag"], "Kupon": bp})
+    rows.append({"No": i, "Maç": f"{res['home']} - {res['away']}", "1 (%)": res["p1"], "0 (%)": res["p0"], "2 (%)": res["p2"], "Durum": res["tag"], "Kupon": bp, "Sonuç": fin["score"] if fin else "-"})
+
+if played_cnt > 0:
+    st.success(f"🏁 Canlı Sonuç Kontrolü: Tamamlanan **{played_cnt}** maçta **{hit_cnt}** isabet sağlandı!")
 
 st.code(" | ".join([f"{i}:{bp}" for i, bp in enumerate(b_picks, 1)]), language="text")
 df_out = pd.DataFrame(rows)
