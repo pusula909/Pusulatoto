@@ -38,25 +38,34 @@ def smart_parse_bulletin(raw_text):
                 if len(h) >= 3 and len(a) >= 3: cleaned.append((h, a))
     return cleaned[:15]
 
+if "vip_mode" not in st.session_state:
+    st.session_state.vip_mode = "Dengeli VIP Mod"
+
 st.title("👑 PusulaToto VIP — Ultra Veri Analiz Terminali")
 
 with st.sidebar:
-    st.subheader("⚙️ Strateji & Bütçe")
-    strategy = st.selectbox("Strateji", ["Dengeli Analiz", "Banko Ağırlıklı (Düşük Risk)", "Sürpriz Avcısı (Yüksek İkramiye)"])
+    st.subheader("🎯 Tek Tıkla Analiz Modu")
+    if st.button("⚖️ Dengeli VIP Mod", use_container_width=True, type="primary" if st.session_state.vip_mode == "Dengeli VIP Mod" else "secondary"):
+        st.session_state.vip_mode = "Dengeli VIP Mod"
+        st.rerun()
+    if st.button("⚡ Sürpriz Avcısı Modu", use_container_width=True, type="primary" if st.session_state.vip_mode == "Sürpriz Avcısı Modu" else "secondary"):
+        st.session_state.vip_mode = "Sürpriz Avcısı Modu"
+        st.rerun()
+    if st.button("🛡️ Garantici Banko Mod", use_container_width=True, type="primary" if st.session_state.vip_mode == "Garantici Banko Mod" else "secondary"):
+        st.session_state.vip_mode = "Garantici Banko Mod"
+        st.rerun()
+    st.caption(f"Aktif Mod: **{st.session_state.vip_mode}**")
+    st.divider()
+    st.subheader("💰 Bütçe & Kolon")
     max_cols = st.select_slider("Maksimum Kolon", options=[1, 2, 4, 8, 16, 32, 64, 128, 256, 512], value=32)
     kolon_birim = st.number_input("Birim Fiyat (TL)", min_value=1.0, value=10.0, step=1.0)
-    st.divider()
-    st.subheader("🎛️ Model Ağırlıkları")
-    w_v = st.slider("İç / Dış Saha Ağırlığı (%)", 10, 70, 40) / 100.0
-    w_f = st.slider("Form & Gol Gücü (xG) (%)", 10, 70, 35) / 100.0
-    w_m = st.slider("Piyasa Oran Etkisi (%)", 0, 50, 25) / 100.0
     if st.button("🔄 Verileri Yenile", use_container_width=True):
         st.cache_data.clear()
         st.rerun()
 
 standings_db, odds_map = fetch_master_database()
 auto_matches, source_name = fetch_official_bulletin()
-st.info(f"📡 Veri Havuzu: **{len(standings_db)}** takım (17 Lig) • Canlı Oran: **{len(odds_map)}** kayıt • Bülten: **{source_name}**")
+st.info(f"📡 Veri Havuzu: **{len(standings_db)}** takım (17 Lig) • Aktif Mod: **{st.session_state.vip_mode}** • Bülten: **{source_name}**")
 
 with st.expander("📝 Haftalık 15 Maç Bülteni (Nesine / Bilyoner'den Kopyala Yapıştır)", expanded=True):
     default_txt = "\n".join([f"{h} - {a}" for h, a in auto_matches]) if auto_matches else ""
@@ -67,17 +76,17 @@ if not parsed:
     st.warning("Maç listesi bulunamadı.")
     st.stop()
 
-results = [full_match_analysis(h, a, standings_db, odds_map, w_v, w_f, w_m) for h, a in parsed[:15]]
-b_picks = build_strategy_coupon(results, max_cols, strategy)
+results = [full_match_analysis(h, a, standings_db, odds_map, st.session_state.vip_mode) for h, a in parsed[:15]]
+b_picks = build_strategy_coupon(results, max_cols, st.session_state.vip_mode)
 total_cols = 1
 for bp in b_picks: total_cols *= len(bp.split("-"))
 
-value_cnt = sum(1 for r in results if any("VALUE" in a or "TUZAK" in a for a in r["alerts"]))
+banko_cnt = sum(1 for r in results if r["tag"] == "BANKO")
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("Analiz", f"{len(results)} Maç")
-c2.metric("Value / Tuzak", f"{value_cnt} Maç")
-c3.metric("Kolon", f"{total_cols} Kolon")
-c4.metric("Tutar", f"{total_cols * kolon_birim:,.2f} TL")
+c1.metric("Analiz Edilen", f"{len(results)} Maç")
+c2.metric("Banko Sayısı", f"{banko_cnt} Banko")
+c3.metric("Oluşturulan Kolon", f"{total_cols} Kolon")
+c4.metric("Kupon Tutarı", f"{total_cols * kolon_birim:,.2f} TL")
 
 fig = go.Figure()
 labels = [f"{i}. {r['home'][:10]}-{r['away'][:10]}" for i, r in enumerate(results, 1)]
