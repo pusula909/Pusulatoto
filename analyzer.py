@@ -5,19 +5,20 @@ def match_team(team_name, db):
     norm = normalize_name(team_name)
     if norm in db:
         return db[norm]
+    first_word = norm.split(" ")[0] if norm else ""
     for k, v in db.items():
         if norm and len(norm) >= 4 and (norm in k or k in norm):
+            return v
+        if first_word and len(first_word) >= 5 and first_word == k.split(" ")[0]:
             return v
     return None
 
 def match_odds(h_name, a_name, h_st, a_st, odds_map):
     if h_st and a_st:
         by_id = odds_map.get((h_st["id"], a_st["id"])) or odds_map.get((normalize_name(h_st["name"]), normalize_name(a_st["name"])))
-        if by_id:
-            return by_id
+        if by_id: return by_id
     nh, na = normalize_name(h_name), normalize_name(a_name)
-    if (nh, na) in odds_map:
-        return odds_map[(nh, na)]
+    if (nh, na) in odds_map: return odds_map[(nh, na)]
     for (kh, ka), val in odds_map.items():
         if nh and na and len(nh) >= 4 and len(na) >= 4 and (nh in kh or kh in nh) and (na in ka or ka in na):
             return val
@@ -71,7 +72,7 @@ def _poisson_probs(lam_h, lam_a):
     tot = max(0.001, p1 + p0 + p2)
     r1, r0 = round((p1 / tot) * 100), round((p0 / tot) * 100)
     return r1, r0, max(1, 100 - r1 - r0), best_score
-def full_match_analysis(home_name, away_name, db, odds_map):
+def full_match_analysis(home_name, away_name, db, odds_map, w_venue=0.40, w_form=0.35, w_mkt=0.25):
     h_st, a_st = match_team(home_name, db), match_team(away_name, db)
     if h_st and a_st:
         h_deep = fetch_team_deep_metrics(h_st["id"], h_st["code"])
@@ -86,10 +87,6 @@ def full_match_analysis(home_name, away_name, db, odds_map):
             h_pen += 0.08; alerts.append(f"⚠️ {home_name} son {h_deep['fatigue_days']} gün içinde maç oynadı")
         if a_deep["fatigue_days"] is not None and a_deep["fatigue_days"] <= 3:
             a_pen += 0.08; alerts.append(f"⚠️ {away_name} son {a_deep['fatigue_days']} gün içinde maç oynadı")
-        if h_deep["injuries_cnt"] >= 2:
-            h_pen += min(0.12, h_deep["injuries_cnt"] * 0.025); alerts.append(f"🏥 {home_name} kadrosunda {h_deep['injuries_cnt']} eksik/sakat")
-        if a_deep["injuries_cnt"] >= 2:
-            a_pen += min(0.12, a_deep["injuries_cnt"] * 0.025); alerts.append(f"🏥 {away_name} kadrosunda {a_deep['injuries_cnt']} eksik/sakat")
 
         h_att = min(100, max(20, round((h_st["gf_pg"] / 2.6) * 80 + hf * 20)))
         a_att = min(100, max(20, round((a_st["gf_pg"] / 2.6) * 80 + af * 20)))
@@ -97,12 +94,17 @@ def full_match_analysis(home_name, away_name, db, odds_map):
         a_def = min(100, max(20, round(max(0, (2.2 - a_st["ga_pg"]) / 2.2) * 75 + (a_deep["clean_sheets"] / 5.0) * 25)))
         h_venue, a_venue = min(100, max(20, round((h_home_ppg / 3.0) * 100))), min(100, max(20, round((a_away_ppg / 3.0) * 100)))
 
-        lam_h = max(0.35, min(3.4, ((h_st["gf_pg"] + a_st["ga_pg"]) / 2.0) * (0.86 + 0.28 * hf) * (0.94 + 0.12 * (h_home_ppg / 3.0)) * (1.0 - h_pen)))
-        lam_a = max(0.25, min(3.0, ((a_st["gf_pg"] + h_st["ga_pg"]) / 2.0) * (0.86 + 0.28 * af) * (0.88 + 0.14 * (a_away_ppg / 3.0)) * (1.0 - a_pen)))
+        v_mult_h = 1.0 + (h_home_ppg - 1.35) * 0.25 * (w_venue / 0.40)
+        v_mult_a = 1.0 + (a_away_ppg - 1.15) * 0.25 * (w_venue / 0.40)
+        f_mult_h = 1.0 + (hf - 0.50) * 0.45 * (w_form / 0.35)
+        f_mult_a = 1.0 + (af - 0.50) * 0.45 * (w_form / 0.35)
+
+        lam_h = max(0.35, min(3.4, ((h_st["gf_pg"] + a_st["ga_pg"]) / 2.0) * v_mult_h * f_mult_h * (1.0 - h_pen)))
+        lam_a = max(0.25, min(3.0, ((a_st["gf_pg"] + h_st["ga_pg"]) / 2.0) * v_mult_a * f_mult_a * (1.0 - a_pen)))
         p1, p0, p2, top_score = _poisson_probs(lam_h, lam_a)
 
         mkt = match_odds(home_name, away_name, h_st, a_st, odds_map)
-        mkt_note, dec_odds_str, value_flag = "Piyasa oranı henüz açılmamış", "-", None
+        mkt_note, dec_odds_str, value_flag = "Piyasa oranı bu karşılaşma için henüz açılmamış", "-", None
         if mkt:
             mh, dh = _ml_to_prob_and_dec(mkt.get("h_ml"))
             md, dd = _ml_to_prob_and_dec(mkt.get("d_ml"))
@@ -117,6 +119,9 @@ def full_match_analysis(home_name, away_name, db, odds_map):
                 elif p0 - mp0 >= 7: value_flag = f"💎 VALUE (0): Beraberlik +%{p0 - mp0} değer taşıyor (Oran: {dd})"
                 elif mp1 - p1 >= 9: value_flag = f"🪤 TUZAK FAVORİ (1): Piyasa +%{mp1 - p1} şişirilmiş (Oran: {dh})"
                 elif mp2 - p2 >= 9: value_flag = f"🪤 TUZAK FAVORİ (2): Piyasa +%{mp2 - p2} şişirilmiş (Oran: {da})"
+                p1 = round(p1 * (1.0 - w_mkt) + mp1 * w_mkt)
+                p0 = round(p0 * (1.0 - w_mkt) + mp0 * w_mkt)
+                p2 = max(1, 100 - p1 - p0)
 
         reasons = [f"{h_st['league']} (#{h_st['rank']} vs #{a_st['rank']})", f"İç/Dış Puan: {h_home_ppg} ({h_rec_str}) vs {a_away_ppg} ({a_rec_str})", f"xG: {lam_h:.2f}-{lam_a:.2f} (Skor: {top_score})", f"CS: {h_deep['clean_sheets']}/5 vs {a_deep['clean_sheets']}/5"]
         if dec_odds_str != "-": reasons.append(f"Oran: {dec_odds_str}")
@@ -128,7 +133,7 @@ def full_match_analysis(home_name, away_name, db, odds_map):
             "Son 5 Maç (Ev)": ", ".join(h_deep["recent_scores"]) or "-",
             "Son 5 Maç (Dep)": ", ".join(a_deep["recent_scores"]) or "-",
             "CS / KG (Son 5)": f"Ev CS:{h_deep['clean_sheets']}/5 KG:{h_deep['btts']}/5 | Dep CS:{a_deep['clean_sheets']}/5 KG:{a_deep['btts']}/5",
-            "Dinlenme & Sakatlık": f"Ev: {h_deep['fatigue_days'] if h_deep['fatigue_days'] is not None else 'Normal'} gün ({h_deep['injuries_cnt']} eksik) | Dep: {a_deep['fatigue_days'] if a_deep['fatigue_days'] is not None else 'Normal'} gün ({a_deep['injuries_cnt']} eksik)",
+            "Dinlenme Süresi": f"Ev: {h_deep['fatigue_days'] if h_deep['fatigue_days'] is not None else 'Normal'} gün | Dep: {a_deep['fatigue_days'] if a_deep['fatigue_days'] is not None else 'Normal'} gün",
             "Piyasa Oran Analizi": mkt_note,
         }
         scores = {"h_att": h_att, "a_att": a_att, "h_def": h_def, "a_def": a_def, "h_form": round(hf * 100), "a_form": round(af * 100), "h_venue": h_venue, "a_venue": a_venue}
@@ -164,3 +169,4 @@ def build_strategy_coupon(results, max_columns, strategy="Dengeli Analiz"):
             test = [list(c) for c in choices]; test[idx] = ["1", "0", "2"]
             if calc(test) <= max_columns: choices = test
     return ["-".join(c) for c in choices]
+    
