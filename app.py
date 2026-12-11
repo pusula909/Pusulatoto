@@ -35,23 +35,28 @@ def smart_parse_bulletin(raw_text):
             if len(parts) == 2:
                 h = re.sub(r"[^A-Za-zÇĞİÖŞÜçğıöşü0-9\.\&\s]", "", parts[0]).strip()
                 a = re.sub(r"[^A-Za-zÇĞİÖŞÜçğıöşü0-9\.\&\s]", "", parts[1]).strip()
-                if len(h) >= 3 and len(a) >= 3:
-                    cleaned.append((h, a))
+                if len(h) >= 3 and len(a) >= 3: cleaned.append((h, a))
     return cleaned[:15]
 
 st.title("👑 PusulaToto VIP — Ultra Veri Analiz Terminali")
 
 with st.sidebar:
+    st.subheader("⚙️ Strateji & Bütçe")
     strategy = st.selectbox("Strateji", ["Dengeli Analiz", "Banko Ağırlıklı (Düşük Risk)", "Sürpriz Avcısı (Yüksek İkramiye)"])
     max_cols = st.select_slider("Maksimum Kolon", options=[1, 2, 4, 8, 16, 32, 64, 128, 256, 512], value=32)
     kolon_birim = st.number_input("Birim Fiyat (TL)", min_value=1.0, value=10.0, step=1.0)
+    st.divider()
+    st.subheader("🎛️ Model Ağırlıkları")
+    w_v = st.slider("İç / Dış Saha Ağırlığı (%)", 10, 70, 40) / 100.0
+    w_f = st.slider("Form & Gol Gücü (xG) (%)", 10, 70, 35) / 100.0
+    w_m = st.slider("Piyasa Oran Etkisi (%)", 0, 50, 25) / 100.0
     if st.button("🔄 Verileri Yenile", use_container_width=True):
         st.cache_data.clear()
         st.rerun()
 
 standings_db, odds_map = fetch_master_database()
 auto_matches, source_name = fetch_official_bulletin()
-st.info(f"📡 Veri Havuzu: **{len(standings_db)}** takım • Canlı Oran: **{len(odds_map)}** kayıt • Bülten: **{source_name}**")
+st.info(f"📡 Veri Havuzu: **{len(standings_db)}** takım (17 Lig) • Canlı Oran: **{len(odds_map)}** kayıt • Bülten: **{source_name}**")
 
 with st.expander("📝 Haftalık 15 Maç Bülteni (Nesine / Bilyoner'den Kopyala Yapıştır)", expanded=True):
     default_txt = "\n".join([f"{h} - {a}" for h, a in auto_matches]) if auto_matches else ""
@@ -62,11 +67,10 @@ if not parsed:
     st.warning("Maç listesi bulunamadı.")
     st.stop()
 
-results = [full_match_analysis(h, a, standings_db, odds_map) for h, a in parsed[:15]]
+results = [full_match_analysis(h, a, standings_db, odds_map, w_v, w_f, w_m) for h, a in parsed[:15]]
 b_picks = build_strategy_coupon(results, max_cols, strategy)
 total_cols = 1
-for bp in b_picks:
-    total_cols *= len(bp.split("-"))
+for bp in b_picks: total_cols *= len(bp.split("-"))
 
 value_cnt = sum(1 for r in results if any("VALUE" in a or "TUZAK" in a for a in r["alerts"]))
 c1, c2, c3, c4 = st.columns(4)
