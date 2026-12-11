@@ -57,6 +57,13 @@ def _ml_to_prob_and_dec(ml):
     except Exception:
         return None, None
 
+def _motivation_factor(rank, total_teams):
+    if rank <= 4:
+        return 1.06, "Şampiyonluk / Avrupa Hattı"
+    if total_teams >= 14 and rank >= total_teams - 3:
+        return 1.05, "Küme Düşme Hattı Direnci"
+    return 1.00, "Orta Sıra"
+
 def _poisson_probs(lam_h, lam_a):
     p1 = p0 = p2 = 0.0
     best_score, best_p = "1-1", 0.0
@@ -75,12 +82,15 @@ def _poisson_probs(lam_h, lam_a):
 def full_match_analysis(home_name, away_name, db, odds_map, mode="Dengeli VIP Mod"):
     h_st, a_st = match_team(home_name, db), match_team(away_name, db)
     if h_st and a_st:
-        h_deep = fetch_team_deep_metrics(h_st["id"], h_st["code"])
-        a_deep = fetch_team_deep_metrics(a_st["id"], a_st["code"])
+        h_deep = fetch_team_deep_metrics(h_st["id"], h_st["code"], a_st["id"])
+        a_deep = fetch_team_deep_metrics(a_st["id"], a_st["code"], h_st["id"])
         hf, af = _calc_real_form(h_st["form"], h_deep["recent_scores"]), _calc_real_form(a_st["form"], a_deep["recent_scores"])
         h_rec_str = h_st["home_rec"] if h_st["home_rec"] != "-" else (h_deep.get("calc_home_rec") or "-")
         a_rec_str = a_st["away_rec"] if a_st["away_rec"] != "-" else (a_deep.get("calc_away_rec") or "-")
         h_home_ppg, a_away_ppg = _rec_to_ppg(h_rec_str, h_st["home_ppg"]), _rec_to_ppg(a_rec_str, a_st["away_ppg"])
+
+        h_mot, h_mot_lbl = _motivation_factor(h_st["rank"], h_st.get("total_teams", 18))
+        a_mot, a_mot_lbl = _motivation_factor(a_st["rank"], a_st.get("total_teams", 18))
 
         h_pen, a_pen, alerts = 0.0, 0.0, []
         if h_deep["fatigue_days"] is not None and h_deep["fatigue_days"] <= 3:
@@ -88,30 +98,32 @@ def full_match_analysis(home_name, away_name, db, odds_map, mode="Dengeli VIP Mo
         if a_deep["fatigue_days"] is not None and a_deep["fatigue_days"] <= 3:
             a_pen += 0.08; alerts.append(f"⚠️ {away_name} son {a_deep['fatigue_days']} gün içinde maç oynadı")
 
+        h2h_w, h2h_d, h2h_l = h_deep["h2h_w"], h_deep["h2h_d"], h_deep["h2h_l"]
+        h2h_str = ", ".join(h_deep["h2h_list"]) if h_deep["h2h_list"] else "Bu sezon ilk randevu"
+        if h2h_l > h2h_w:
+            alerts.append(f"⚔️ H2H Uyarısı: {away_name} ikili rekabette üstün ({h2h_l}G-{h2h_d}B-{h2h_w}M)")
+        elif h2h_w > h2h_l:
+            alerts.append(f"⚔️ H2H Avantajı: {home_name} ikili rekabette üstün ({h2h_w}G-{h2h_d}B-{h2h_l}M)")
+
         h_att = min(100, max(20, round((h_st["gf_pg"] / 2.6) * 80 + hf * 20)))
         a_att = min(100, max(20, round((a_st["gf_pg"] / 2.6) * 80 + af * 20)))
         h_def = min(100, max(20, round(max(0, (2.2 - h_st["ga_pg"]) / 2.2) * 75 + (h_deep["clean_sheets"] / 5.0) * 25)))
         a_def = min(100, max(20, round(max(0, (2.2 - a_st["ga_pg"]) / 2.2) * 75 + (a_deep["clean_sheets"] / 5.0) * 25)))
         h_venue, a_venue = min(100, max(20, round((h_home_ppg / 3.0) * 100))), min(100, max(20, round((a_away_ppg / 3.0) * 100)))
 
-        # Seçilen moda göre gerçek hesaplama ağırlıkları
-        if mode == "Sürpriz Avcısı Modu":
-            v_pow, f_pow, mkt_w = 0.35, 0.30, 0.05
-        elif mode == "Garantici Banko Mod":
-            v_pow, f_pow, mkt_w = 0.22, 0.38, 0.40
-        else:
-            v_pow, f_pow, mkt_w = 0.28, 0.42, 0.25
+        if mode == "Sürpriz Avcısı Modu": v_pow, f_pow, mkt_w = 0.35, 0.30, 0.05
+        elif mode == "Garantici Banko Mod": v_pow, f_pow, mkt_w = 0.22, 0.38, 0.40
+        else: v_pow, f_pow, mkt_w = 0.28, 0.42, 0.25
 
-        v_mult_h = 1.0 + (h_home_ppg - 1.35) * v_pow
-        v_mult_a = 1.0 + (a_away_ppg - 1.15) * v_pow
-        f_mult_h = 1.0 + (hf - 0.50) * f_pow
-        f_mult_a = 1.0 + (af - 0.50) * f_pow
+        v_mult_h = (1.0 + (h_home_ppg - 1.35) * v_pow) * h_mot
+        v_mult_a = (1.0 + (a_away_ppg - 1.15) * v_pow) * a_mot
+        f_mult_h = 1.0 + (hf - 0.50) * f_pow + (0.04 if h2h_w > h2h_l else (-0.04 if h2h_l > h2h_w else 0.0))
+        f_mult_a = 1.0 + (af - 0.50) * f_pow + (0.04 if h2h_l > h2h_w else (-0.04 if h2h_w > h2h_l else 0.0))
 
         lam_h = max(0.35, min(3.4, ((h_st["gf_pg"] + a_st["ga_pg"]) / 2.0) * v_mult_h * f_mult_h * (1.0 - h_pen)))
         lam_a = max(0.25, min(3.0, ((a_st["gf_pg"] + h_st["ga_pg"]) / 2.0) * v_mult_a * f_mult_a * (1.0 - a_pen)))
         p1, p0, p2, top_score = _poisson_probs(lam_h, lam_a)
-
-        mkt = match_odds(home_name, away_name, h_st, a_st, odds_map)
+mkt = match_odds(home_name, away_name, h_st, a_st, odds_map)
         mkt_note, dec_odds_str, value_flag = "Piyasa oranı bu karşılaşma için henüz açılmamış", "-", None
         if mkt:
             mh, dh = _ml_to_prob_and_dec(mkt.get("h_ml"))
@@ -131,58 +143,58 @@ def full_match_analysis(home_name, away_name, db, odds_map, mode="Dengeli VIP Mo
                 p0 = round(p0 * (1.0 - mkt_w) + mp0 * mkt_w)
                 p2 = max(1, 100 - p1 - p0)
 
-        # Modun tüm maçlarda somut dağılım etkisi (oran olsun veya olmasın)
         if mode == "Sürpriz Avcısı Modu":
-            # Favoriyi %18 törpüleyip beraberlik ve deplasman sürprizine dağıt
             if p1 > p2:
                 shift = round((p1 - p2) * 0.25)
-                p1 = max(15, p1 - shift)
-                p0 = min(45, p0 + round(shift * 0.55))
-                p2 = max(10, 100 - p1 - p0)
+                p1 = max(15, p1 - shift); p0 = min(45, p0 + round(shift * 0.55)); p2 = max(10, 100 - p1 - p0)
             elif p2 > p1:
                 shift = round((p2 - p1) * 0.25)
-                p2 = max(15, p2 - shift)
-                p0 = min(45, p0 + round(shift * 0.55))
-                p1 = max(10, 100 - p2 - p0)
+                p2 = max(15, p2 - shift); p0 = min(45, p0 + round(shift * 0.55)); p1 = max(10, 100 - p2 - p0)
         elif mode == "Garantici Banko Mod":
-            # Güçlü olan tarafı %20 keskinleştir
             if p1 > p2:
                 boost = round((100 - p1) * 0.18)
-                p1 = min(82, p1 + boost)
-                p0 = max(10, p0 - round(boost * 0.5))
-                p2 = max(5, 100 - p1 - p0)
+                p1 = min(82, p1 + boost); p0 = max(10, p0 - round(boost * 0.5)); p2 = max(5, 100 - p1 - p0)
             elif p2 > p1:
                 boost = round((100 - p2) * 0.18)
-                p2 = min(82, p2 + boost)
-                p0 = max(10, p0 - round(boost * 0.5))
-                p1 = max(5, 100 - p2 - p0)
+                p2 = min(82, p2 + boost); p0 = max(10, p0 - round(boost * 0.5)); p1 = max(5, 100 - p2 - p0)
 
-        reasons = [f"{h_st['league']} (#{h_st['rank']} vs #{a_st['rank']})", f"İç/Dış Puan: {h_home_ppg} ({h_rec_str}) vs {a_away_ppg} ({a_rec_str})", f"xG: {lam_h:.2f}-{lam_a:.2f} (Skor: {top_score})", f"CS: {h_deep['clean_sheets']}/5 vs {a_deep['clean_sheets']}/5"]
+        reasons = [f"{h_st['league']} (#{h_st['rank']} vs #{a_st['rank']})", f"İç/Dış Puan: {h_home_ppg} ({h_rec_str}) vs {a_away_ppg} ({a_rec_str})", f"xG: {lam_h:.2f}-{lam_a:.2f} (Skor: {top_score})", f"Yenilmezlik (Son 5): {h_deep['unbeaten_5']}/5 vs {a_deep['unbeaten_5']}/5"]
         if dec_odds_str != "-": reasons.append(f"Oran: {dec_odds_str}")
         if value_flag: alerts.insert(0, value_flag)
 
         evidence = {
             "Lig & Sıralama": f"{h_st['league']} ({h_st['rank']}. sıra vs {a_st['rank']}. sıra)",
+            "Motivasyon Durumu": f"Ev: {h_mot_lbl} | Dep: {a_mot_lbl}",
+            "İkili Rekabet (H2H)": h2h_str,
             "İç/Dış Saha Serisi": f"Ev: {h_rec_str} ({h_home_ppg} puan/maç) | Dep: {a_rec_str} ({a_away_ppg} puan/maç)",
             "Son 5 Maç (Ev)": ", ".join(h_deep["recent_scores"]) or "-",
             "Son 5 Maç (Dep)": ", ".join(a_deep["recent_scores"]) or "-",
-            "CS / KG (Son 5)": f"Ev CS:{h_deep['clean_sheets']}/5 KG:{h_deep['btts']}/5 | Dep CS:{a_deep['clean_sheets']}/5 KG:{a_deep['btts']}/5",
+            "Savunma / Yenilmezlik": f"Ev CS:{h_deep['clean_sheets']}/5 (Yenilmez:{h_deep['unbeaten_5']}/5) | Dep CS:{a_deep['clean_sheets']}/5 (Yenilmez:{a_deep['unbeaten_5']}/5)",
             "Dinlenme Süresi": f"Ev: {h_deep['fatigue_days'] if h_deep['fatigue_days'] is not None else 'Normal'} gün | Dep: {a_deep['fatigue_days'] if a_deep['fatigue_days'] is not None else 'Normal'} gün",
             "Piyasa Oran Analizi": mkt_note,
         }
         scores = {"h_att": h_att, "a_att": a_att, "h_def": h_def, "a_def": a_def, "h_form": round(hf * 100), "a_form": round(af * 100), "h_venue": h_venue, "a_venue": a_venue}
+        super_ok = (p1 >= 60 and h_deep["unbeaten_5"] >= 3 and h_st["ga_pg"] <= 1.25 and h2h_l == 0 and h_pen == 0) or (p2 >= 60 and a_deep["unbeaten_5"] >= 3 and a_st["ga_pg"] <= 1.25 and h2h_w == 0 and a_pen == 0)
     else:
         p1, p0, p2 = 42, 28, 30
         reasons, alerts, evidence = ["Canlı lig eşleşmesi sınırlı"], [], {"Durum": "Eşleşme bulunamadı"}
         scores = {"h_att": 50, "a_att": 50, "h_def": 50, "a_def": 50, "h_form": 50, "a_form": 50, "h_venue": 55, "a_venue": 45}
+        super_ok = False
 
     probs = sorted([("1", p1), ("0", p0), ("2", p2)], key=lambda x: x[1], reverse=True)
     t1_k, t1_v = probs[0]; t2_k, t2_v = probs[1]
+    trust_score = min(98, max(35, round(t1_v + (t1_v - t2_v) * 0.45)))
     banko_limit = 50 if mode == "Garantici Banko Mod" else (60 if mode == "Sürpriz Avcısı Modu" else 55)
-    if t1_v >= banko_limit: pick, tag, badge = t1_k, "BANKO", "badge-banko"
-    elif t1_v + t2_v >= 75: pick, tag, badge = "-".join(sorted([t1_k, t2_k], key=lambda x: ["1", "0", "2"].index(x))), "ÇİFTE ŞANS", "badge-cifte"
-    else: pick, tag, badge = "1-0-2", "RİSKLİ / KAPALI", "badge-risk"
-    return {"home": home_name, "away": away_name, "p1": p1, "p0": p0, "p2": p2, "pick": pick, "tag": tag, "badge": badge, "reasons": reasons, "alerts": alerts, "evidence": evidence, "scores": scores, "conf": t1_v - t2_v}
+
+    if super_ok and t1_v >= banko_limit:
+        pick, tag, badge = t1_k, f"💎 SÜPER BANKO (%{trust_score})", "badge-super"
+    elif t1_v >= banko_limit:
+        pick, tag, badge = t1_k, f"BANKO (%{trust_score})", "badge-banko"
+    elif t1_v + t2_v >= 75:
+        pick, tag, badge = "-".join(sorted([t1_k, t2_k], key=lambda x: ["1", "0", "2"].index(x))), "ÇİFTE ŞANS", "badge-cifte"
+    else:
+        pick, tag, badge = "1-0-2", "RİSKLİ / KAPALI", "badge-risk"
+    return {"home": home_name, "away": away_name, "p1": p1, "p0": p0, "p2": p2, "pick": pick, "tag": tag, "badge": badge, "reasons": reasons, "alerts": alerts, "evidence": evidence, "scores": scores, "conf": t1_v - t2_v, "trust": trust_score, "is_super": "SÜPER" in tag}
 
 def build_strategy_coupon(results, max_columns, mode="Dengeli VIP Mod"):
     choices = [[r["pick"].split("-")[0]] for r in results]
@@ -195,6 +207,8 @@ def build_strategy_coupon(results, max_columns, mode="Dengeli VIP Mod"):
         return t
     for idx in ranked:
         r = results[idx]
+        if r.get("is_super") and max_columns <= 64:
+            continue
         ord_k = [x[0] for x in sorted([("1", r["p1"]), ("0", r["p0"]), ("2", r["p2"])], key=lambda x: x[1], reverse=True)]
         if len(choices[idx]) == 1:
             test = [list(c) for c in choices]; test[idx] = sorted([ord_k[0], ord_k[1]], key=lambda x: ["1", "0", "2"].index(x))
