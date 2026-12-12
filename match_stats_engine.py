@@ -6,19 +6,21 @@ from data_engine import HEADERS, URL_API
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def fetch_team_pressure_stats(team_id, league_code, event_ids):
-    """Son maçların maç içi detaylarından isabetli şut, toplam şut ve korner ortalamasını çıkarır."""
-    res = {"sot_pg": None, "shots_pg": None, "corners_pg": None, "dominance": 50}
+    """Son 3 maçtan isabetli şut, toplam şut, korner ve ilk 11 kadro sürekliliğini çıkarır."""
+    res = {"sot_pg": None, "shots_pg": None, "corners_pg": None, "dominance": 50, "lineup_stability": 100, "missing_regulars": []}
     if not team_id or not league_code or not event_ids:
         return res
 
     sot_list, shots_list, cor_list = [], [], []
+    match_starters = []
+
     for eid in event_ids[-3:]:
         try:
             r = requests.get(f"{URL_API}{league_code}/summary?event={eid}", headers=HEADERS, timeout=6)
             if r.status_code != 200:
                 continue
-            teams_box = r.json().get("boxscore", {}).get("teams", [])
-            for tb in teams_box:
+            data = r.json()
+            for tb in data.get("boxscore", {}).get("teams", []):
                 if str(tb.get("team", {}).get("id")) == str(team_id):
                     for st_item in tb.get("statistics", []):
                         nm = str(st_item.get("name", "")).lower()
@@ -33,6 +35,17 @@ def fetch_team_pressure_stats(team_id, league_code, event_ids):
                             shots_list.append(val)
                         elif nm in ("cornerkicks", "corners"):
                             cor_list.append(val)
+
+            for r_grp in data.get("rosters", []):
+                if str(r_grp.get("team", {}).get("id")) == str(team_id):
+                    starters = []
+                    for ath in r_grp.get("roster", []):
+                        if ath.get("starter") is True:
+                            pname = ath.get("athlete", {}).get("shortName") or ath.get("athlete", {}).get("displayName", "")
+                            if pname:
+                                starters.append(pname)
+                    if len(starters) >= 8:
+                        match_starters.append(starters)
         except Exception:
             continue
 
@@ -47,6 +60,15 @@ def fetch_team_pressure_stats(team_id, league_code, event_ids):
         sot_score = min(50, ((res["sot_pg"] or 4.0) / 7.5) * 50)
         cor_score = min(50, ((res["corners_pg"] or 4.5) / 8.0) * 50)
         res["dominance"] = max(20, min(98, round(sot_score + cor_score)))
+
+    if len(match_starters) >= 2:
+        prev_set = set(match_starters[-2])
+        last_set = set(match_starters[-1])
+        missing = [p for p in prev_set if p not in last_set]
+        res["missing_regulars"] = missing[:3]
+        kept_ratio = len(prev_set.intersection(last_set)) / max(1, len(prev_set))
+        res["lineup_stability"] = max(45, min(100, round(kept_ratio * 100)))
+
     return res
 
 def run_monte_carlo_poisson(lam_h, lam_a, trials=10000):
