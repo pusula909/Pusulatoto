@@ -228,26 +228,60 @@ def fetch_team_deep_metrics(team_id, league_code, opp_id=None):
 def fetch_official_bulletin():
     fixtures = []
     try:
-        r = requests.get(URL_TOTO_1, headers=HEADERS, timeout=8)
+        r = requests.get(URL_TOTO_1, headers=HEADERS, timeout=7)
         if r.status_code == 200:
             for ev in r.json().get("data", {}).get("events", []):
                 hn, an = ev.get("hn", "").strip(), ev.get("an", "").strip()
-                if hn and an: fixtures.append((hn, an))
-                if len(fixtures) == 15: return fixtures, "Türkiye Spor Toto Resmi Bülteni"
+                if hn and an:
+                    fixtures.append((hn, an))
+                if len(fixtures) == 15:
+                    return fixtures, "Türkiye Spor Toto Resmi Bülteni (İddaa)"
     except Exception:
         pass
+
+    open_sources = [
+        ("Sporx Spor Toto Bülteni", _u([104,116,116,112,115,58,47,47,119,119,119,46,115,112,111,114,120,46,99,111,109,47,115,112,111,114,45,116,111,116,111])),
+        ("Nesine Spor Toto Bülteni", _u([104,116,116,112,115,58,47,47,119,119,119,46,110,101,115,105,110,101,46,99,111,109,47,105,100,100,97,97,47,115,112,111,114,116,111,116,111])),
+        ("Mackolik Spor Toto", _u([104,116,116,112,115,58,47,47,119,119,119,46,109,97,99,107,111,108,105,107,46,99,111,109,47,115,112,111,114,45,116,111,116,111])),
+        ("NTVSpor Spor Toto", _u([104,116,116,112,115,58,47,47,119,119,119,46,110,116,118,115,112,111,114,46,110,101,116,47,115,112,111,114,45,116,111,116,111])),
+    ]
+    team_kw = ["spor", "united", "city", "real", "inter", "milan", "bayern", "arsenal", "chelsea", "liverpool", "barcelona", "madrid", "juventus", "napoli", "roma", "dortmund", "paris", "lyon", "monaco", "ajax", "porto", "benfica", "galatasaray", "fenerbahce", "besiktas", "trabzon", "kasimpasa", "goztepe", "samsun", "kocaeli", "eyup", "konya", "kayseri", "rize", "antalya", "alanya", "gaziantep", "basaksehir", "corum", "amed", "erzurum", "ankaragucu", "sakarya", "bolu", "bandirma", "manisa", "everton", "fulham", "newcastle", "sunderland", "tottenham", "brighton", "villa", "palace", "brentford", "bournemouth", "west ham", "wolves", "nottingham", "leeds"]
+    for src_label, url in open_sources:
+        try:
+            r = requests.get(url, headers=HEADERS, timeout=9)
+            if r.status_code != 200:
+                continue
+            json_pairs = re.findall(r'"(?:HomeTeamName|homeTeam|hn)"\s*:\s*"([^"]{3,30})"[^}]{1,120}"(?:AwayTeamName|awayTeam|an)"\s*:\s*"([^"]{3,30})"', r.text)
+            if len(json_pairs) >= 15:
+                return [(h.strip(), a.strip()) for h, a in json_pairs[:15]], src_label
+            found = []
+            for line in re.sub(r"<[^>]+>", "\n", r.text).splitlines():
+                line = " ".join(line.split()).strip()
+                m = re.match(r"^(?:\d{1,2}[\.\)\-\s]+)?([A-Za-zÇĞİÖŞÜçğıöşü0-9\.\&\s]{3,28})\s*[-–]\s*([A-Za-zÇĞİÖŞÜçğıöşü0-9\.\&\s]{3,28})$", line)
+                if m and 7 <= len(line) <= 70:
+                    h, a = m.group(1).strip(), m.group(2).strip()
+                    if any(k in (h + " " + a).lower() for k in team_kw) and (h, a) not in found:
+                        found.append((h, a))
+                if len(found) == 15:
+                    return found, src_label
+        except Exception:
+            continue
+
     for code, _ in ESPN_LEAGUES[:8]:
         try:
             r = requests.get(f"{URL_API}{code}/scoreboard", headers=HEADERS, timeout=8)
-            if r.status_code != 200: continue
+            if r.status_code != 200:
+                continue
             for ev in r.json().get("events", []):
                 comps = ev.get("competitions", [{}])[0].get("competitors", [])
                 if len(comps) == 2:
                     h = next((c["team"]["displayName"] for c in comps if c.get("homeAway") == "home"), comps[0]["team"]["displayName"])
                     a = next((c["team"]["displayName"] for c in comps if c.get("homeAway") == "away"), comps[1]["team"]["displayName"])
                     fixtures.append((h, a))
-                if len(fixtures) == 15: break
+                if len(fixtures) == 15:
+                    break
         except Exception:
             continue
-        if len(fixtures) == 15: break
+        if len(fixtures) == 15:
+            break
     return fixtures[:15], "Süper Lig & Avrupa Haftalık Maç Akışı"
