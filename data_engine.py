@@ -154,7 +154,7 @@ def fetch_master_database():
     return db, odds_map, finished_scores
 @st.cache_data(ttl=1800, show_spinner=False)
 def fetch_team_deep_metrics(team_id, league_code, opp_id=None):
-    res = {"clean_sheets": 0, "btts": 0, "unbeaten_5": 0, "fatigue_days": None, "recent_scores": [], "calc_home_rec": None, "calc_away_rec": None, "h2h_list": [], "h2h_w": 0, "h2h_d": 0, "h2h_l": 0}
+    res = {"clean_sheets": 0, "btts": 0, "unbeaten_5": 0, "fatigue_days": None, "recent_scores": [], "recent_event_ids": [], "calc_home_rec": None, "calc_away_rec": None, "h2h_list": [], "h2h_w": 0, "h2h_d": 0, "h2h_l": 0, "injuries_cnt": 0, "injury_names": []}
     if not team_id or not league_code:
         return res
     events_found = []
@@ -205,16 +205,17 @@ def fetch_team_deep_metrics(team_id, league_code, opp_id=None):
                             aw += int(mg > og); ad += int(mg == og); al += int(mg < og)
                         opp_n = opp.get("team", {}).get("shortDisplayName") or opp.get("team", {}).get("displayName", "")
                         if not is_just_finished:
-                            completed.append((ev_dt_str, mg, og, opp_n, "E" if is_home else "D"))
+                            completed.append((ev_dt_str, mg, og, opp_n, "E" if is_home else "D", str(ev.get("id", ""))))
         completed.sort(key=lambda x: x[0])
         if hw + hd + hl > 0: res["calc_home_rec"] = f"{hw}-{hd}-{hl}"
         if aw + ad + al > 0: res["calc_away_rec"] = f"{aw}-{ad}-{al}"
         last5 = completed[-5:]
-        for dt_s, mg, og, opp_n, v_tag in last5:
+        for dt_s, mg, og, opp_n, v_tag, eid in last5:
             if og == 0: res["clean_sheets"] += 1
             if mg > 0 and og > 0: res["btts"] += 1
             if mg >= og: res["unbeaten_5"] += 1
             res["recent_scores"].append(f"{mg}-{og} ({opp_n} {v_tag})")
+            if eid: res["recent_event_ids"].append(eid)
         if last5 and last5[-1][0]:
             try:
                 diff_d = (now_dt - datetime.datetime.fromisoformat(last5[-1][0].replace("Z", "+00:00"))).days
@@ -222,6 +223,17 @@ def fetch_team_deep_metrics(team_id, league_code, opp_id=None):
                     res["fatigue_days"] = diff_d
             except Exception:
                 pass
+
+    try:
+        tr = requests.get(f"{URL_API}{league_code}/teams/{team_id}?enable=injuries", headers=HEADERS, timeout=6)
+        if tr.status_code == 200:
+            inj_list = tr.json().get("team", {}).get("injuries", [])
+            res["injuries_cnt"] = len(inj_list)
+            for inj in inj_list[:4]:
+                pn = inj.get("athlete", {}).get("shortName") or inj.get("athlete", {}).get("displayName", "")
+                if pn: res["injury_names"].append(pn)
+    except Exception:
+        pass
     return res
 
 @st.cache_data(ttl=900, show_spinner=False)
