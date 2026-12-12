@@ -4,6 +4,7 @@ from analyzer_helpers import (
     match_team, match_odds, calc_real_form, rec_to_ppg,
     motivation_factor, apply_mkt_and_mode
 )
+from coupon_engine import build_dual_coupons
 
 def full_match_analysis(home_name, away_name, db, odds_map, mode="Dengeli VIP Mod"):
     h_st, a_st = match_team(home_name, db), match_team(away_name, db)
@@ -31,7 +32,16 @@ def full_match_analysis(home_name, away_name, db, odds_map, mode="Dengeli VIP Mo
         if a_deep.get("injuries_cnt", 0) >= 2:
             a_pen += min(0.10, a_deep["injuries_cnt"] * 0.02); alerts.append(f"🏥 {away_name} kadrosunda {a_deep['injuries_cnt']} eksik/sakat")
 
-        # Oyun Baskısı (İsabetli Şut & Korner) Analizi
+        h_stab, a_stab = h_prs.get("lineup_stability", 100), a_prs.get("lineup_stability", 100)
+        if h_stab <= 68:
+            h_pen += 0.07
+            miss_txt = f" ({', '.join(h_prs.get('missing_regulars', []))})" if h_prs.get("missing_regulars") else ""
+            alerts.append(f"🧩 Kadro Rotasyonu ({home_name}): İlk 11 istikrarı %{h_stab}{miss_txt}")
+        if a_stab <= 68:
+            a_pen += 0.07
+            miss_txt = f" ({', '.join(a_prs.get('missing_regulars', []))})" if a_prs.get("missing_regulars") else ""
+            alerts.append(f"🧩 Kadro Rotasyonu ({away_name}): İlk 11 istikrarı %{a_stab}{miss_txt}")
+
         h_dom, a_dom = h_prs["dominance"], a_prs["dominance"]
         if h_dom >= 72 and hf <= 0.45:
             alerts.append(f"🔥 Gizli Baskı ({home_name}): Yüksek şut/korner baskısı ({h_dom}/100), patlama adayı")
@@ -57,8 +67,7 @@ def full_match_analysis(home_name, away_name, db, odds_map, mode="Dengeli VIP Mo
         elif mode == "Garantici Banko Mod": v_pow, f_pow, mkt_w = 0.22, 0.38, 0.40
         else: v_pow, f_pow, mkt_w = 0.28, 0.42, 0.25
 
-        dom_mult_h = 1.0 + ((h_dom - 50) / 500.0)
-        dom_mult_a = 1.0 + ((a_dom - 50) / 500.0)
+        dom_mult_h, dom_mult_a = 1.0 + ((h_dom - 50) / 500.0), 1.0 + ((a_dom - 50) / 500.0)
         v_mult_h = (1.0 + (h_home_ppg - 1.35) * v_pow) * h_mot * dom_mult_h
         v_mult_a = (1.0 + (a_away_ppg - 1.15) * v_pow) * a_mot * dom_mult_a
         f_mult_h = 1.0 + (hf - 0.50) * f_pow + (0.04 if h2h_w > h2h_l else (-0.04 if h2h_l > h2h_w else 0.0))
@@ -70,7 +79,7 @@ def full_match_analysis(home_name, away_name, db, odds_map, mode="Dengeli VIP Mo
         mkt = match_odds(home_name, away_name, h_st, a_st, odds_map)
         p1, p0, p2, mkt_note, dec_odds_str, value_flag = apply_mkt_and_mode(p1, p0, p2, mkt, mkt_w, mode)
 
-        reasons = [f"{h_st['league']} (#{h_st['rank']} vs #{a_st['rank']})", f"İç/Dış Puan: {h_home_ppg} ({h_rec_str}) vs {a_away_ppg} ({a_rec_str})", f"xG (10K Sim): {lam_h:.2f}-{lam_a:.2f} (Skor: {top_score})", f"Baskı Endeksi: {h_dom} vs {a_dom}"]
+        reasons = [f"{h_st['league']} (#{h_st['rank']} vs #{a_st['rank']})", f"İç/Dış Puan: {h_home_ppg} ({h_rec_str}) vs {a_away_ppg} ({a_rec_str})", f"xG (10K Sim): {lam_h:.2f}-{lam_a:.2f} (Skor: {top_score})", f"Baskı: {h_dom}-{a_dom} | İlk 11: %{h_stab}-%{a_stab}"]
         if dec_odds_str != "-": reasons.append(f"Oran: {dec_odds_str}")
         if value_flag: alerts.insert(0, value_flag)
 
@@ -83,6 +92,7 @@ def full_match_analysis(home_name, away_name, db, odds_map, mode="Dengeli VIP Mo
             "İç/Dış Saha Serisi": f"Ev: {h_rec_str} ({h_home_ppg} puan/maç) | Dep: {a_rec_str} ({a_away_ppg} puan/maç)",
             "Oyun Baskısı (Ev)": h_prs_txt,
             "Oyun Baskısı (Dep)": a_prs_txt,
+            "İlk 11 Kadro İstikrarı": f"Ev: %{h_stab} | Dep: %{a_stab}",
             "Son 5 Maç (Ev)": ", ".join(h_deep["recent_scores"]) or "-",
             "Son 5 Maç (Dep)": ", ".join(a_deep["recent_scores"]) or "-",
             "Savunma / Yenilmezlik": f"Ev CS:{h_deep['clean_sheets']}/5 (Yenilmez:{h_deep['unbeaten_5']}/5) | Dep CS:{a_deep['clean_sheets']}/5 (Yenilmez:{a_deep['unbeaten_5']}/5)",
@@ -90,7 +100,7 @@ def full_match_analysis(home_name, away_name, db, odds_map, mode="Dengeli VIP Mo
             "Piyasa Oran Analizi": mkt_note,
         }
         scores = {"h_att": h_att, "a_att": a_att, "h_def": h_def, "a_def": a_def, "h_form": round(hf * 100), "a_form": round(af * 100), "h_venue": h_venue, "a_venue": a_venue, "h_dom": h_dom, "a_dom": a_dom}
-        super_ok = (p1 >= 58 and h_deep["unbeaten_5"] >= 2 and h_st["ga_pg"] <= 1.50 and h2h_l == 0 and h_pen == 0) or (p2 >= 58 and a_deep["unbeaten_5"] >= 2 and a_st["ga_pg"] <= 1.50 and h2h_w == 0 and a_pen == 0)
+        super_ok = (p1 >= 58 and h_deep["unbeaten_5"] >= 2 and h_st["ga_pg"] <= 1.50 and h2h_l == 0 and h_pen == 0 and h_stab >= 70) or (p2 >= 58 and a_deep["unbeaten_5"] >= 2 and a_st["ga_pg"] <= 1.50 and h2h_w == 0 and a_pen == 0 and a_stab >= 70)
     else:
         p1, p0, p2 = 42, 28, 30
         reasons, alerts, evidence = ["Canlı lig eşleşmesi sınırlı"], [], {"Durum": "Eşleşme bulunamadı"}
@@ -111,26 +121,3 @@ def full_match_analysis(home_name, away_name, db, odds_map, mode="Dengeli VIP Mo
     else:
         pick, tag, badge = "1-0-2", "RİSKLİ / KAPALI", "badge-risk"
     return {"home": home_name, "away": away_name, "p1": p1, "p0": p0, "p2": p2, "pick": pick, "tag": tag, "badge": badge, "reasons": reasons, "alerts": alerts, "evidence": evidence, "scores": scores, "conf": t1_v - t2_v, "trust": trust_score, "is_super": "SÜPER" in tag}
-
-def build_strategy_coupon(results, max_columns, mode="Dengeli VIP Mod"):
-    choices = [[r["pick"].split("-")[0]] for r in results]
-    if mode == "Sürpriz Avcısı Modu": ranked = sorted(range(len(results)), key=lambda i: (0 if results[i]["alerts"] else 1, results[i]["conf"]))
-    elif mode == "Garantici Banko Mod": ranked = sorted(range(len(results)), key=lambda i: results[i]["conf"])
-    else: ranked = sorted(range(len(results)), key=lambda i: results[i]["conf"] - (6 if results[i]["alerts"] else 0))
-    def calc(ch):
-        t = 1
-        for c in ch: t *= len(c)
-        return t
-    for idx in ranked:
-        r = results[idx]
-        if r.get("is_super") and max_columns <= 64:
-            continue
-        ord_k = [x[0] for x in sorted([("1", r["p1"]), ("0", r["p0"]), ("2", r["p2"])], key=lambda x: x[1], reverse=True)]
-        if len(choices[idx]) == 1:
-            test = [list(c) for c in choices]; test[idx] = sorted([ord_k[0], ord_k[1]], key=lambda x: ["1", "0", "2"].index(x))
-            if calc(test) <= max_columns: choices = test
-    for idx in ranked:
-        if len(choices[idx]) == 2:
-            test = [list(c) for c in choices]; test[idx] = ["1", "0", "2"]
-            if calc(test) <= max_columns: choices = test
-    return ["-".join(c) for c in choices]
