@@ -5,7 +5,7 @@ import streamlit as st
 from data_engine import fetch_master_database, fetch_official_bulletin, normalize_name
 from analyzer import full_match_analysis, build_strategy_coupon
 
-st.set_page_config(page_title="PusulaToto VIP", page_icon="👑", layout="wide")
+st.set_page_config(page_title="PusulaToto VIP | Ultra Otonom Terminal", page_icon="👑", layout="wide")
 
 st.markdown("""
 <style>
@@ -44,7 +44,7 @@ def smart_parse_bulletin(raw_text):
 if "vip_mode" not in st.session_state:
     st.session_state.vip_mode = "Dengeli VIP Mod"
 
-st.title("👑 PusulaToto VIP — Ultra Veri Analiz Terminali")
+st.title("👑 PusulaToto VIP — 12 Katmanlı Otonom Analiz Terminali")
 
 with st.sidebar:
     st.subheader("🎯 Tek Tıkla Analiz Modu")
@@ -62,15 +62,17 @@ with st.sidebar:
     st.subheader("💰 Bütçe & Kolon")
     max_cols = st.select_slider("Maksimum Kolon", options=[1, 2, 4, 8, 16, 32, 64, 128, 256, 512], value=32)
     kolon_birim = st.number_input("Birim Fiyat (TL)", min_value=1.0, value=10.0, step=1.0)
-    if st.button("🔄 Verileri Yenile", use_container_width=True):
+    if st.button("🔄 Tüm Verileri Yenile", use_container_width=True):
         st.cache_data.clear()
         st.rerun()
 
-standings_db, odds_map, finished_scores = fetch_master_database()
-auto_matches, source_name = fetch_official_bulletin()
+with st.spinner("17 lig puan durumu, iç/dış saha serileri, şut/korner baskısı, H2H ve canlı oranlar taranıyor..."):
+    standings_db, odds_map, finished_scores = fetch_master_database()
+    auto_matches, source_name = fetch_official_bulletin()
+
 st.info(f"📡 Veri Havuzu: **{len(standings_db)}** takım (17 Lig) • Aktif Mod: **{st.session_state.vip_mode}** • Bülten: **{source_name}**")
 
-with st.expander("📝 Haftalık 15 Maç Bülteni (Nesine / Bilyoner'den Kopyala Yapıştır)", expanded=True):
+with st.expander("📝 Haftalık 15 Maç Bülteni (Otomatik Yüklendi — Dilersen Kopyala Yapıştır)", expanded=False):
     default_txt = "\n".join([f"{h} - {a}" for h, a in auto_matches]) if auto_matches else ""
     custom_txt = st.text_area("Maç Listesi:", value=default_txt, height=210)
 
@@ -78,7 +80,9 @@ parsed = smart_parse_bulletin(custom_txt)
 if not parsed:
     st.warning("Maç listesi bulunamadı.")
     st.stop()
-results = [full_match_analysis(h, a, standings_db, odds_map, st.session_state.vip_mode) for h, a in parsed[:15]]
+with st.spinner("15 maç için 10.000 simülasyon, isabetli şut/korner baskısı ve piyasa sapmaları hesaplanıyor..."):
+    results = [full_match_analysis(h, a, standings_db, odds_map, st.session_state.vip_mode) for h, a in parsed[:15]]
+
 b_picks = build_strategy_coupon(results, max_cols, st.session_state.vip_mode)
 total_cols = 1
 for bp in b_picks:
@@ -86,7 +90,7 @@ for bp in b_picks:
 
 super_list = [f"<b>{i}. {r['home']} - {r['away']} ({r['pick']})</b>" for i, r in enumerate(results, 1) if r.get("is_super")]
 if super_list:
-    st.markdown(f"<div class='super-box'>💎 <b>Haftanın Kilit Süper Bankoları (Tüm Kriterler Onaylı):</b> {' &nbsp;|&nbsp; '.join(super_list)}</div>", unsafe_allow_html=True)
+    st.markdown(f"<div class='super-box'>💎 <b>Haftanın Kilit Süper Bankoları (12 Katman Onaylı):</b> {' &nbsp;|&nbsp; '.join(super_list)}</div>", unsafe_allow_html=True)
 
 banko_cnt = sum(1 for r in results if "BANKO" in r["tag"])
 c1, c2, c3, c4 = st.columns(4)
@@ -112,7 +116,7 @@ for i, (res, bp) in enumerate(zip(results, b_picks), start=1):
         is_hit = fin["res"] in bp.split("-")
         if is_hit:
             hit_cnt += 1
-        live_badge = f"<span style='background:{'#10B981' if is_hit else '#EF4444'}; color:#fff; padding:3px 8px; border-radius:6px; font-size:12px; font-weight:700;'>MS: {fin['score']} ({'TUTTU' if is_hit else 'YATTI'})</span>"
+        live_badge = f"<span style='background:{'#065F46' if is_hit else '#991B1B'}; border:1px solid {'#10B981' if is_hit else '#EF4444'}; color:#fff; padding:3px 8px; border-radius:6px; font-size:12px; font-weight:700;'>MS: {fin['score']} ({'TUTTU' if is_hit else 'YATTI'})</span>"
 
     alert_html = "".join([f"<span class='alert-pill'>{a}</span>" for a in res["alerts"]])
     sc = res["scores"]
@@ -122,7 +126,7 @@ for i, (res, bp) in enumerate(zip(results, b_picks), start=1):
         <b>{i}. {res['home']} - {res['away']} {live_badge}</b>
         <div><span class="{res['badge']}">{res['tag']} ({res['pick']})</span> <span class="coupon-pill">Kupon: {bp}</span></div>
       </div>
-      <div style="margin-top:6px;"><b>1:</b> %{res['p1']} | <b>0:</b> %{res['p0']} | <b>2:</b> %{res['p2']} &bull; Hücum:{sc['h_att']}-{sc['a_att']} Sav:{sc['h_def']}-{sc['a_def']} Form:{sc['h_form']}-{sc['a_form']} Saha:{sc['h_venue']}-{sc['a_venue']}</div>
+      <div style="margin-top:6px;"><b>1:</b> %{res['p1']} | <b>0:</b> %{res['p0']} | <b>2:</b> %{res['p2']} &bull; Hücum:{sc['h_att']}-{sc['a_att']} Sav:{sc['h_def']}-{sc['a_def']} Form:{sc['h_form']}-{sc['a_form']} Saha:{sc['h_venue']}-{sc['a_venue']} Baskı:{sc.get('h_dom', 50)}-{sc.get('a_dom', 50)}</div>
       <div style="color:#94A3B8; font-size:13px; margin-top:4px;">📌 {' • '.join(res['reasons'])}</div>
       {alert_html}
     </div>""", unsafe_allow_html=True)
